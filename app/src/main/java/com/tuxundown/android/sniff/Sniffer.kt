@@ -521,7 +521,44 @@ class Sniffer(private val userAgent: String = DownloadEngine.DEFAULT_UA) {
      * - page bodies are capped, gzip is decoded explicitly, and the page
      *   charset (GBK on many Chinese sites) is honoured.
      */
-    private fun fetch(startUrl: String): Fetched {
+    /**
+     * The headers ONE fetch hop actually sends, from the session
+     * headers the caller captured ([sniff]'s [headers]) — pure,
+     * unit-tested, so the scoping rule below is pinned without a
+     * live server:
+     * - User-Agent: the captured browser UA when one was given,
+     *   else the sniffer's default ([userAgent]).
+     * - Cookie / Authorization: the captured credential, but ONLY
+     *   on an exact same-host hop ([SessionScope] — the same rule
+     *   the engine applies to a task's headers). A redirect that
+     *   leaves the page's host never carries the login with it.
+     * - Referer: passed through unchanged when present — it names
+     *   the page the user is standing on, not a credential.
+     * - Accept / Accept-Encoding: always the page-fetch pair.
+     */
+    fun headersForHop(
+        headers: Map<String, String>,
+        ownerUrl: String,
+        requestUrl: String,
+        defaultUa: String,
+    ): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        out["User-Agent"] = headers["User-Agent"]?.takeIf { it.isNotBlank() } ?: defaultUa
+        SessionScope.cookieFor(headers["Cookie"], ownerUrl, requestUrl)
+            ?.let { out["Cookie"] = it }
+        SessionScope.authorizationFor(headers["Authorization"], ownerUrl, requestUrl)
+            ?.let { out["Authorization"] = it }
+        headers["Referer"]?.takeIf { it.isNotBlank() }?.let { out["Referer"] = it }
+        out["Accept"] = "text/html,application/xhtml+xml,*/*"
+        out["Accept-Encoding"] = "gzip"
+        return out
+    }
+
+    private fun fetch(
+        startUrl: String,
+        headers: Map<String, String> = emptyMap(),
+        cookieOwnerUrl: String = startUrl,
+    ): Fetched {
         var current = startUrl
         val visited = mutableSetOf<String>()
         repeat(6) {
@@ -533,9 +570,16 @@ class Sniffer(private val userAgent: String = DownloadEngine.DEFAULT_UA) {
             c.connectTimeout = 15_000
             c.readTimeout = 20_000
             c.instanceFollowRedirects = false
-            c.setRequestProperty("User-Agent", userAgent)
-            c.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*")
-            c.setRequestProperty("Accept-Encoding", "gzip")
+            // v8.9.0 audit round 73 (Step B, item 1): the fetch
+            // carries the caller's session headers ([headersForHop]
+            // — Cookie scoped to the page's own host, browser UA,
+            // Referer). Before this the fetch sent only the
+            // default UA, so a login-walled page came back as its
+            // login wall even when the user was logged in inside
+            // the built-in browser.
+            for ((k, v) in headersForHop(headers, cookieOwnerUrl, current, userAgent)) {
+                c.setRequestProperty(k, v)
+            }
             val code = c.responseCode
             if (code in 301..308 && code != 304 && code != 306) {
                 val loc = c.getHeaderField("Location")
@@ -606,8 +650,15 @@ class Sniffer(private val userAgent: String = DownloadEngine.DEFAULT_UA) {
      * plausible download entry, follow it (max 5 hops); several candidates
      * are handed back as a list for the user to pick. Every failure path
      * returns a plain-language reason — never a silent empty list.
+     *
+     * [headers] is the session the caller captured for this page
+     * (Cookie / Referer / browser UA — see [headersForHop]): the
+     * page fetch carries it, so a login-walled page sniffs as the
+     * logged-in page instead of its login wall. Callers without a
+     * browser session (a pasted link) pass nothing and the fetch
+     * behaves exactly as before.
      */
-    fun sniff(startUrl: String): SniffResult {
+    fun sniff(startUrl: String, headers: Map<String, String> = emptyMap()): SniffResult {
         // Local fast path: a known file extension never touches the page logic.
         if (LinkRouter.looksLikeFileUrl(startUrl)) {
             return SniffResult.DirectFile(
@@ -621,7 +672,7 @@ class Sniffer(private val userAgent: String = DownloadEngine.DEFAULT_UA) {
                 return SniffResult.Failure("页面跳转成环，无法继续自动追踪")
             }
             val f = try {
-                fetch(current)
+                fetch(current, headers, startUrl)
             } catch (e: Exception) {
                 // v1.9: with a proxy configured, an I/O failure
                 // almost always means the proxy is unreachable —

@@ -460,7 +460,16 @@ class SniffActivity : Activity() {
         }
         Toast.makeText(this, "正在嗅探当前页…", Toast.LENGTH_SHORT).show()
         Thread {
-            val result = runCatching { Sniffer().sniff(pageUrl) }
+            // v8.9.0 audit round 73 (Step B, item 1): the re-fetch
+            // carries the browser session ([sessionHeaders] —
+            // Cookie for this page's host, browser UA, this page
+            // as Referer), the same set the task arms below
+            // capture. Before this the fetch sent only the
+            // default UA, so a login-walled page sniffed as its
+            // login wall even though the user was logged in here.
+            val result = runCatching {
+                Sniffer().sniff(pageUrl, sessionHeaders(pageUrl, pageUrl))
+            }
                 .getOrElse { SniffResult.Failure(Errors.human(it)) }
             runOnUiThread {
                 // v1.9 audit: the user may have backed out while

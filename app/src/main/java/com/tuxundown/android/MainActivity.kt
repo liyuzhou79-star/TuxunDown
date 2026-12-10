@@ -3606,6 +3606,19 @@ fun DownApp() {
                 TextButton(
                     onClick = {
                         val chosen = sniffList.filter { it.url in sniffChecked }
+                        // v8.9.0 audit round 73 (Step B, item 3):
+                        // a multi-select create is a BATCH — the
+                        // same 100-link caliber as a multi-line
+                        // paste / .txt import ([LinkExtract.capBatch],
+                        // v6.3 round 48). Before this the dialog
+                        // created every ticked resource with no cap
+                        // at all (one "全选" tap on a 600-resource
+                        // page made 600 tasks), while BatchAddGate's
+                        // own doc already claimed this path was
+                        // capped at 100. The overflow is counted
+                        // and named in the summary, never silent.
+                        val cappedChosen = LinkExtract.capBatch(chosen)
+                        val chosenDropped = chosen.size - cappedChosen.size
                         // v1.9: closing keeps the session — the
                         // home screen can reopen this same list.
                         sniffOpen = false
@@ -3616,7 +3629,7 @@ fun DownApp() {
                         // v7.7 (B-2): a multi-select create is
                         // one store batch (one final flush).
                         store.batchAdds {
-                        for (res in chosen) {
+                        for (res in cappedChosen) {
                             when (createTask(res.url, sniffPage, quietDuplicate = true)) {
                                 CreateOutcome.CREATED -> created++
                                 CreateOutcome.DUPLICATE -> dupSkipped++
@@ -3626,12 +3639,17 @@ fun DownApp() {
                         }
                         if (chosen.isEmpty()) {
                             Toast.makeText(context, "先勾选要下载的资源", Toast.LENGTH_SHORT).show()
-                        } else if (created > 0 || dupSkipped > 0) {
+                        } else if (created > 0 || dupSkipped > 0 || chosenDropped > 0) {
                             Toast.makeText(
                                 context,
                                 (if (created > 0) "已新建 $created 个下载任务" else "") +
                                     (if (dupSkipped > 0) {
                                         (if (created > 0) "，" else "") + "跳过了 $dupSkipped 个重复"
+                                    } else "") +
+                                    (if (chosenDropped > 0) {
+                                        (if (created > 0 || dupSkipped > 0) "，" else "") +
+                                            "另有 $chosenDropped 个这次没处理" +
+                                            "（一次最多 ${LinkExtract.MAX_LINKS} 个）"
                                     } else ""),
                                 Toast.LENGTH_SHORT,
                             ).show()
