@@ -11,13 +11,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -117,6 +123,8 @@ import com.tuxundown.android.core.ChartText
 import com.tuxundown.android.core.Checksum
 import com.tuxundown.android.core.ChunkMap
 import com.tuxundown.android.core.ChunkPlanner
+import com.tuxundown.android.core.CollapseSections
+import com.tuxundown.android.core.CollapseSummaries
 import com.tuxundown.android.core.ConnCompare
 import com.tuxundown.android.core.CrashGuard
 import com.tuxundown.android.core.CreateDedup
@@ -4583,7 +4591,17 @@ fun StatsScreen(onBack: () -> Unit, onSpeedTest: () -> Unit, tick: Int) {
         }
         if (hostMemory.isNotEmpty()) {
             item(key = "st-hostmem") {
-                SettingsGroup("按主机学习数据") {
+                // v8.8.0 Step C: per-host learning is a data
+                // block — collapsed by default; the summary
+                // says how many hosts are remembered and the
+                // highest learned connection count. The
+                // per-host 忘掉这个站 buttons stay inside,
+                // visible when expanded.
+                CollapsibleSettingsGroup(
+                    key = CollapseSections.STATS_HOST_MEMORY,
+                    title = "按主机学习数据",
+                    summary = CollapseSummaries.hostMemorySummary(hostMemory),
+                ) {
                     hostMemory.forEachIndexed { i, e ->
                         if (i > 0) Spacer(Modifier.height(10.dp))
                         Text(
@@ -4626,8 +4644,15 @@ fun StatsScreen(onBack: () -> Unit, onSpeedTest: () -> Unit, tick: Int) {
             }
         }
         item(key = "st-week") {
-            SettingsGroup("最近 7 天下载量") {
-                val week = DownloadCenter.statsLastDays(7)
+            // v8.8.0 Step C: the 7-day chart is a data block —
+            // collapsed by default; the summary is the week's
+            // total + how many days have data.
+            val week = DownloadCenter.statsLastDays(7)
+            CollapsibleSettingsGroup(
+                key = CollapseSections.STATS_WEEK,
+                title = "最近 7 天下载量",
+                summary = CollapseSummaries.weekSummary(week),
+            ) {
                 if (week.all { it.bytes <= 0 }) {
                     Text(
                         "还没有记录。下完文件之后，这里会一天一天长起来。",
@@ -4650,8 +4675,15 @@ fun StatsScreen(onBack: () -> Unit, onSpeedTest: () -> Unit, tick: Int) {
             }
         }
         item(key = "st-hosts") {
-            SettingsGroup("下载最多的站点（本机统计）") {
-                val hosts = DownloadCenter.hostStatsTop()
+            // v8.8.0 Step C: the top-hosts ranking is a data
+            // block — collapsed by default; the summary names
+            // the #1 host.
+            val hosts = DownloadCenter.hostStatsTop()
+            CollapsibleSettingsGroup(
+                key = CollapseSections.STATS_TOP_HOSTS,
+                title = "下载最多的站点（本机统计）",
+                summary = CollapseSummaries.topHostsSummary(hosts),
+            ) {
                 if (hosts.isEmpty()) {
                     Text(
                         "还没有完成的下载，下完第一个文件这里就会开始排行。",
@@ -4670,7 +4702,14 @@ fun StatsScreen(onBack: () -> Unit, onSpeedTest: () -> Unit, tick: Int) {
         }
         if (fastest.isNotEmpty()) {
             item(key = "st-fastest") {
-                SettingsGroup("最快纪录") {
+                // v8.8.0 Step C: the fastest-records board is
+                // a data block — collapsed by default; the
+                // summary names the fastest run.
+                CollapsibleSettingsGroup(
+                    key = CollapseSections.STATS_FASTEST,
+                    title = "最快纪录",
+                    summary = CollapseSummaries.fastestSummary(fastest),
+                ) {
                     fastest.forEachIndexed { i, e ->
                         val dateText = Format.dateTime(e.dateMs)
                         InfoRow(
@@ -7077,73 +7116,91 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(if (healthRunning) "正在体检…" else "开始体检") }
                 Spacer(Modifier.height(10.dp))
-                for (item in healthItems) {
-                    val r = byItem[item]
-                    val isCurrent = healthRunning && healthCurrent == item
-                    val dotColor: Color
-                    val stateWord: String
-                    val valueText: String
-                    when {
-                        r != null -> {
-                            // v6.2 audit round 47: the dot colours
-                            // are theme-split now (see A11yContrast)
-                            // — the old fixed trio's BAD red was
-                            // only 2.37:1 on the dark surface.
-                            dotColor = Color(
-                                A11yContrast.healthDotArgb(
-                                    r.level, isSystemInDarkTheme(),
+                // v8.8.0 Step C: the per-item verdict rows
+                // are a data block — collapsed by default;
+                // the summary counts the verdicts. The intro,
+                // the 开始体检 button and the copy button stay
+                // visible outside this block.
+                CollapsibleSection(
+                    key = CollapseSections.DIAG_HEALTH,
+                    title = "检查结果",
+                    summary = CollapseSummaries.healthSummary(
+                        ok = healthResults.count { it.level == HealthCheck.Level.OK },
+                        warn = healthResults.count { it.level == HealthCheck.Level.WARN },
+                        bad = healthResults.count { it.level == HealthCheck.Level.BAD },
+                        total = healthItems.size,
+                        started = healthStarted,
+                        running = healthRunning,
+                    ),
+                ) {
+                    for (item in healthItems) {
+                        val r = byItem[item]
+                        val isCurrent = healthRunning && healthCurrent == item
+                        val dotColor: Color
+                        val stateWord: String
+                        val valueText: String
+                        when {
+                            r != null -> {
+                                // v6.2 audit round 47: the dot colours
+                                // are theme-split now (see A11yContrast)
+                                // — the old fixed trio's BAD red was
+                                // only 2.37:1 on the dark surface.
+                                dotColor = Color(
+                                    A11yContrast.healthDotArgb(
+                                        r.level, isSystemInDarkTheme(),
+                                    )
                                 )
+                                stateWord = r.level.label
+                                valueText = r.value
+                            }
+                            isCurrent -> {
+                                dotColor = MaterialTheme.colorScheme.primary
+                                stateWord = "检查中"
+                                valueText = "正在检查…"
+                            }
+                            healthStarted && healthRunning -> {
+                                dotColor = MaterialTheme.colorScheme.outline
+                                stateWord = "未检查"
+                                valueText = "还没轮到"
+                            }
+                            healthStarted -> {
+                                dotColor = MaterialTheme.colorScheme.outline
+                                stateWord = "未检查"
+                                valueText = "这一项这次没查成，再点一次开始体检"
+                            }
+                            else -> {
+                                dotColor = MaterialTheme.colorScheme.outline
+                                stateWord = "未检查"
+                                valueText = "点「开始体检」后检查"
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Box(
+                                Modifier.padding(top = 5.dp).size(10.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(dotColor),
                             )
-                            stateWord = r.level.label
-                            valueText = r.value
-                        }
-                        isCurrent -> {
-                            dotColor = MaterialTheme.colorScheme.primary
-                            stateWord = "检查中"
-                            valueText = "正在检查…"
-                        }
-                        healthStarted && healthRunning -> {
-                            dotColor = MaterialTheme.colorScheme.outline
-                            stateWord = "未检查"
-                            valueText = "还没轮到"
-                        }
-                        healthStarted -> {
-                            dotColor = MaterialTheme.colorScheme.outline
-                            stateWord = "未检查"
-                            valueText = "这一项这次没查成，再点一次开始体检"
-                        }
-                        else -> {
-                            dotColor = MaterialTheme.colorScheme.outline
-                            stateWord = "未检查"
-                            valueText = "点「开始体检」后检查"
-                        }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Box(
-                            Modifier.padding(top = 5.dp).size(10.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(dotColor),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            item.label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.width(96.dp),
-                        )
-                        Column(Modifier.weight(1f)) {
+                            Spacer(Modifier.width(8.dp))
                             Text(
-                                stateWord,
+                                item.label,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(96.dp),
                             )
-                            Text(
-                                valueText,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stateWord,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    valueText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                     }
                 }
@@ -7176,12 +7233,17 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
         item(key = "d-tier") {
             val tier = DownloadCenter.memoryTier()
             val budget = DownloadCenter.memoryBudget()
-            SettingsGroup("内存档位") {
-                InfoRow(
-                    "内存档位",
-                    "${com.tuxundown.android.core.MemoryTiers.tierLabel(tier)}；" +
-                        "每个下载任务的缓冲上限约 ${budget.perTaskBufferBytes / (1024 * 1024)} MB",
-                )
+            // v8.8.0 Step C: a data snapshot — collapsed by
+            // default; the summary is the tier row itself.
+            val tierLine =
+                "${com.tuxundown.android.core.MemoryTiers.tierLabel(tier)}；" +
+                    "每个下载任务的缓冲上限约 ${budget.perTaskBufferBytes / (1024 * 1024)} MB"
+            CollapsibleSettingsGroup(
+                key = CollapseSections.DIAG_MEMORY,
+                title = "内存档位",
+                summary = "内存档位：$tierLine",
+            ) {
+                InfoRow("内存档位", tierLine)
                 // v5.1 (Step C): last cold-start time, same
                 // group. No stored value (first install / never
                 // measured) = the row is simply absent — never
@@ -7241,7 +7303,13 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
                 )
             }
             if (securityLines.isNotEmpty()) {
-                SettingsGroup("安全现状") {
+                // v8.8.0 Step C: a data snapshot — collapsed
+                // by default; the summary is its first row.
+                CollapsibleSettingsGroup(
+                    key = CollapseSections.DIAG_SECURITY,
+                    title = "安全现状",
+                    summary = CollapseSummaries.firstLineSummary(securityLines),
+                ) {
                     for ((label, value) in securityLines) {
                         InfoRow(label, value)
                     }
@@ -7319,7 +7387,13 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
                 )
             }
             if (storageLines.isNotEmpty()) {
-                SettingsGroup("存储健康") {
+                // v8.8.0 Step C: a data snapshot — collapsed
+                // by default; the summary is its first row.
+                CollapsibleSettingsGroup(
+                    key = CollapseSections.DIAG_STORAGE,
+                    title = "存储健康",
+                    summary = CollapseSummaries.firstLineSummary(storageLines),
+                ) {
                     for ((label, value) in storageLines) {
                         InfoRow(label, value)
                     }
@@ -7359,7 +7433,13 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
                 )
             }
             if (statusLines.isNotEmpty()) {
-                SettingsGroup("任务状态分布") {
+                // v8.8.0 Step C: a data snapshot — collapsed
+                // by default; the summary is its first row.
+                CollapsibleSettingsGroup(
+                    key = CollapseSections.DIAG_STATUS,
+                    title = "任务状态分布",
+                    summary = CollapseSummaries.firstLineSummary(statusLines),
+                ) {
                     for ((label, value) in statusLines) {
                         InfoRow(label, value)
                     }
@@ -7407,7 +7487,13 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
                 )
             }
             if (powerLines.isNotEmpty()) {
-                SettingsGroup("功耗") {
+                // v8.8.0 Step C: a data snapshot — collapsed
+                // by default; the summary is its first row.
+                CollapsibleSettingsGroup(
+                    key = CollapseSections.DIAG_POWER,
+                    title = "功耗",
+                    summary = CollapseSummaries.firstLineSummary(powerLines),
+                ) {
                     for ((label, value) in powerLines) {
                         InfoRow(label, value)
                     }
@@ -7447,7 +7533,13 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
                 )
             }
             if (resourceLines.isNotEmpty()) {
-                SettingsGroup("资源") {
+                // v8.8.0 Step C: a data snapshot — collapsed
+                // by default; the summary is its first row.
+                CollapsibleSettingsGroup(
+                    key = CollapseSections.DIAG_RESOURCE,
+                    title = "资源",
+                    summary = CollapseSummaries.firstLineSummary(resourceLines),
+                ) {
                     for ((label, value) in resourceLines) {
                         InfoRow(label, value)
                     }
@@ -7463,7 +7555,16 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
         }
         if (lines.isNotEmpty()) {
             item(key = "d-results") {
-                SettingsGroup("自检结果") {
+                // v8.8.0 Step C: the self-check rows are the
+                // 诊断信息 the user named — collapsed by
+                // default; the summary counts the rows and
+                // shows the first. The 开始自检 button above
+                // and the copy button below stay visible.
+                CollapsibleSettingsGroup(
+                    key = CollapseSections.DIAG_SELF_CHECK,
+                    title = "自检结果",
+                    summary = CollapseSummaries.selfCheckSummary(lines),
+                ) {
                     for ((label, value) in lines) {
                         InfoRow(label, value)
                     }
@@ -7578,32 +7679,47 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
                 if (ccResults.isNotEmpty()) {
                     val best = ConnCompare.bestTier(ccResults)
                     Spacer(Modifier.height(10.dp))
-                    ccResults.forEach { r ->
-                        if (r.bps > 0) {
-                            InfoRow(
-                                "${r.connections} 条连接：",
-                                "${Format.speed(r.bps)}（稳态约 " +
-                                    "${"%.1f".format(r.windowMs / 1000.0)} 秒）" +
-                                    (if (best != null && r.connections == best.connections) {
-                                        " ← 最快"
-                                    } else {
-                                        ""
-                                    }),
-                            )
-                        } else {
-                            InfoRow(
-                                "${r.connections} 条连接：",
-                                "没测出速度（链接可能不支持或已失效）",
+                    // v8.8.0 Step C: the per-tier result rows
+                    // are data — collapsed by default; the
+                    // summary names the winning tier. The
+                    // apply-winner and copy buttons below stay
+                    // visible outside this block.
+                    CollapsibleSection(
+                        key = CollapseSections.DIAG_CONN_COMPARE,
+                        title = "实测结果",
+                        summary = CollapseSummaries.connCompareSummary(
+                            hasResults = ccResults.isNotEmpty(),
+                            bestConnections = best?.connections,
+                            bestBps = best?.bps ?: 0,
+                        ),
+                    ) {
+                        ccResults.forEach { r ->
+                            if (r.bps > 0) {
+                                InfoRow(
+                                    "${r.connections} 条连接：",
+                                    "${Format.speed(r.bps)}（稳态约 " +
+                                        "${"%.1f".format(r.windowMs / 1000.0)} 秒）" +
+                                        (if (best != null && r.connections == best.connections) {
+                                            " ← 最快"
+                                        } else {
+                                            ""
+                                        }),
+                                )
+                            } else {
+                                InfoRow(
+                                    "${r.connections} 条连接：",
+                                    "没测出速度（链接可能不支持或已失效）",
+                                )
+                            }
+                        }
+                        if (best == null) {
+                            Text(
+                                "各档都没测出速度：这个链接多半已经失效，或者服务器不给数据。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp),
                             )
                         }
-                    }
-                    if (best == null) {
-                        Text(
-                            "各档都没测出速度：这个链接多半已经失效，或者服务器不给数据。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
                     }
                     // v4.3: close the loop — let the measured
                     // winner become this host's remembered
@@ -9034,6 +9150,137 @@ fun SettingsGroup(title: String, content: @androidx.compose.runtime.Composable (
 }
 
 /**
+ * v8.8.0 Step C: the shared header row for the
+ * default-collapsed data blocks (see
+ * hidden/DESIGN-v8.8.0-collapse.md). Title + one useful
+ * summary line on the left, 展开 / 折叠 on the right — the
+ * same text affordance the home list's site-group header
+ * already uses, so no new icon dependency. The whole row
+ * is the tap target; only theme type/color is used, so it
+ * follows large fonts and dark mode like everything else.
+ */
+@androidx.compose.runtime.Composable
+private fun CollapseHeaderRow(
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable { onToggle() }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (summary.isNotBlank()) {
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (expanded) "折叠" else "展开",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+/**
+ * v8.8.0 Step C: one default-collapsed data block. The
+ * expanded state lives in [DownloadCenter] prefs under
+ * "collapse_<key>" (default false = collapsed, including
+ * for upgraders) and in a local [remember] so a tap flips
+ * the row at once; the motion is the official M3 expand
+ * motion — expandVertically + fadeIn on the M3 standard
+ * FastOutSlowInEasing, shrinkVertically + fadeOut back.
+ */
+@androidx.compose.runtime.Composable
+fun CollapsibleSection(
+    key: String,
+    title: String,
+    summary: String,
+    content: @androidx.compose.runtime.Composable () -> Unit,
+) {
+    var expanded by remember(key) {
+        mutableStateOf(DownloadCenter.isCollapseExpanded(key))
+    }
+    Column(Modifier.fillMaxWidth()) {
+        CollapseHeaderRow(title, summary, expanded) {
+            val next = !expanded
+            expanded = next
+            DownloadCenter.setCollapseExpanded(key, next)
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(
+                animationSpec = tween(300, easing = FastOutSlowInEasing),
+            ) + fadeIn(animationSpec = tween(300)),
+            exit = shrinkVertically(
+                animationSpec = tween(300, easing = FastOutSlowInEasing),
+            ) + fadeOut(animationSpec = tween(200)),
+        ) {
+            Column(Modifier.fillMaxWidth()) { content() }
+        }
+    }
+}
+
+/**
+ * v8.8.0 Step C: the same collapsed block in a
+ * [SettingsGroup]-shaped card, for the statistics and
+ * diagnostics pages — the card title IS the collapse row,
+ * so a collapsed group costs exactly one row on the page.
+ */
+@androidx.compose.runtime.Composable
+fun CollapsibleSettingsGroup(
+    key: String,
+    title: String,
+    summary: String,
+    content: @androidx.compose.runtime.Composable () -> Unit,
+) {
+    var expanded by remember(key) {
+        mutableStateOf(DownloadCenter.isCollapseExpanded(key))
+    }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            CollapseHeaderRow(title, summary, expanded) {
+                val next = !expanded
+                expanded = next
+                DownloadCenter.setCollapseExpanded(key, next)
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(
+                    animationSpec = tween(300, easing = FastOutSlowInEasing),
+                ) + fadeIn(animationSpec = tween(300)),
+                exit = shrinkVertically(
+                    animationSpec = tween(300, easing = FastOutSlowInEasing),
+                ) + fadeOut(animationSpec = tween(200)),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(8.dp))
+                    content()
+                }
+            }
+        }
+    }
+}
+
+/**
  * v7.7.0 Step C2: one compact action button for a task card's
  * detail area. The detail buttons used to be full-size
  * OutlinedButtons, each alone on its own line, stretching the
@@ -10040,24 +10287,39 @@ fun TaskCard(
                         task.status == TaskStatus.DONE)
                 if (showChart) {
                     Spacer(Modifier.height(10.dp))
-                    if (task.status == TaskStatus.RUNNING) {
-                        Text(
-                            Format.speed(task.speedBps),
-                            color = WinPalette.ChartGreen,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    } else if (task.status == TaskStatus.DONE) {
-                        Text(
-                            "下载速度曲线（已保留，可回看）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // v8.8.0 Step C: the 90-second speed curve is
+                    // a data block — collapsed by default, and
+                    // the summary is the live speed while the
+                    // task is running (the 速度 InfoRow below
+                    // stays visible either way).
+                    CollapsibleSection(
+                        key = CollapseSections.TASK_SPEED_CHART,
+                        title = "速度曲线",
+                        summary = if (task.status == TaskStatus.RUNNING) {
+                            Format.speed(task.speedBps)
+                        } else {
+                            "已保留，可回看"
+                        },
+                    ) {
+                        if (task.status == TaskStatus.RUNNING) {
+                            Text(
+                                Format.speed(task.speedBps),
+                                color = WinPalette.ChartGreen,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        } else if (task.status == TaskStatus.DONE) {
+                            Text(
+                                "下载速度曲线（已保留，可回看）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        SpeedChart(
+                            history = historySnapshot,
+                            modifier = Modifier.fillMaxWidth().height(110.dp),
                         )
                     }
-                    SpeedChart(
-                        history = historySnapshot,
-                        modifier = Modifier.fillMaxWidth().height(110.dp),
-                    )
                 }
                 // v8.1: the FULL-RUN curve, below the 90-second
                 // window — one point every few seconds from the
@@ -10072,36 +10334,47 @@ fun TaskCard(
                         task.status == TaskStatus.DONE)
                 if (showFullChart) {
                     Spacer(Modifier.height(10.dp))
-                    Text(
-                        "全程速度曲线",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FullSpeedChart(
-                        points = fullSnapshot,
-                        modifier = Modifier.fillMaxWidth().height(110.dp),
-                    )
-                    Text(
-                        "每 ${task.fullSpeedIntervalSec} 秒一个采样点，共 ${fullSnapshot.size} 个，" +
-                            "覆盖约 ${Format.duration(FullSpeedHistory.spanSeconds(fullSnapshot.size, task.fullSpeedIntervalSec) * 1000)} 的下载过程" +
-                            if (task.fullSpeedIntervalSec > FullSpeedHistory.BASE_INTERVAL_SEC)
-                                "；下载超过 1 小时后，早期采样已合并抽稀，间隔随之变大。"
-                            else
-                                "；下载超过 1 小时后，采样会合并抽稀，间隔随之变大。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // v8.3: one-line summary under the chart,
-                    // computed ONLY from the stored sample
-                    // points (see FullSpeedHistory.summary) —
-                    // the copy states the mean is over the
-                    // sample points, never a restored original.
-                    FullSpeedHistory.summary(fullSnapshot)?.let { s ->
+                    // v8.8.0 Step C: the full-run curve is a data
+                    // block too — collapsed by default; the
+                    // summary reuses the one line
+                    // FullSpeedHistory.summary already computes
+                    // (peak + mean over the stored sample
+                    // points), no new arithmetic.
+                    val fullSummaryLine =
+                        FullSpeedHistory.summary(fullSnapshot)?.let { s ->
+                            "全程峰值 ${Format.speed(s.peakBps)} · 平均 ${Format.speed(s.avgBps)}（按 ${s.count} 个采样点算）"
+                        } ?: ""
+                    CollapsibleSection(
+                        key = CollapseSections.TASK_FULL_CHART,
+                        title = "全程速度曲线",
+                        summary = fullSummaryLine,
+                    ) {
+                        FullSpeedChart(
+                            points = fullSnapshot,
+                            modifier = Modifier.fillMaxWidth().height(110.dp),
+                        )
                         Text(
-                            "全程峰值 ${Format.speed(s.peakBps)} · 平均 ${Format.speed(s.avgBps)}（按 ${s.count} 个采样点算）",
+                            "每 ${task.fullSpeedIntervalSec} 秒一个采样点，共 ${fullSnapshot.size} 个，" +
+                                "覆盖约 ${Format.duration(FullSpeedHistory.spanSeconds(fullSnapshot.size, task.fullSpeedIntervalSec) * 1000)} 的下载过程" +
+                                if (task.fullSpeedIntervalSec > FullSpeedHistory.BASE_INTERVAL_SEC)
+                                    "；下载超过 1 小时后，早期采样已合并抽稀，间隔随之变大。"
+                                else
+                                    "；下载超过 1 小时后，采样会合并抽稀，间隔随之变大。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        // v8.3: one-line summary under the chart,
+                        // computed ONLY from the stored sample
+                        // points (see FullSpeedHistory.summary) —
+                        // the copy states the mean is over the
+                        // sample points, never a restored original.
+                        if (fullSummaryLine.isNotBlank()) {
+                            Text(
+                                fullSummaryLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -10265,25 +10538,38 @@ fun TaskCard(
                     // cells come from the engine's per-second
                     // connection snapshot (empty while paused —
                     // then nothing is bright, honestly).
+                    // v8.8.0 Step C: the map itself is a data
+                    // block — collapsed by default; the count
+                    // row above stays visible as the progress
+                    // summary.
                     Spacer(Modifier.height(6.dp))
-                    ChunkMapView(
-                        cells = ChunkMap.cells(
-                            task.chunkDone,
-                            task.connInfos.map { it.chunkIndex }.toSet(),
+                    CollapsibleSection(
+                        key = CollapseSections.TASK_CHUNK_MAP,
+                        title = "分片图",
+                        summary = CollapseSummaries.chunkMapSummary(
+                            task.chunkDone.count { it }, total,
+                            task.displayConnections,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        "分片图：绿 = 已下完 · 亮绿 = 正在下 · 半绿 = 这一格下了一部分 · 灰 = 还没下" +
-                            if (task.chunkDone.size > ChunkMap.MAX_CELLS) {
-                                "（分片较多，每格代表连续的 " +
-                                    "${(task.chunkDone.size + ChunkMap.MAX_CELLS - 1) / ChunkMap.MAX_CELLS} 块）"
-                            } else {
-                                ""
-                            },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    ) {
+                        ChunkMapView(
+                            cells = ChunkMap.cells(
+                                task.chunkDone,
+                                task.connInfos.map { it.chunkIndex }.toSet(),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "分片图：绿 = 已下完 · 亮绿 = 正在下 · 半绿 = 这一格下了一部分 · 灰 = 还没下" +
+                                if (task.chunkDone.size > ChunkMap.MAX_CELLS) {
+                                    "（分片较多，每格代表连续的 " +
+                                        "${(task.chunkDone.size + ChunkMap.MAX_CELLS - 1) / ChunkMap.MAX_CELLS} 块）"
+                                } else {
+                                    ""
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 // v1.6: HLS merge progress + multi-source state.
                 if (DownloadCenter.cardFieldShown(CardFields.CHUNKS) &&
@@ -10296,21 +10582,33 @@ fun TaskCard(
                     // v3.5: the HLS map is drawn by MERGED
                     // prefix (see ChunkMap.hlsCells) — that is
                     // the only progress the record vouches for.
+                    // v8.8.0 Step C: same caliber as the chunk
+                    // map above — the map folds, the merged
+                    // count row above stays visible.
                     if (task.status != TaskStatus.DONE) {
                         Spacer(Modifier.height(6.dp))
-                        ChunkMapView(
-                            cells = ChunkMap.hlsCells(
-                                task.hlsDone,
-                                running = task.status == TaskStatus.RUNNING,
+                        CollapsibleSection(
+                            key = CollapseSections.TASK_CHUNK_MAP,
+                            title = "分片图",
+                            summary = CollapseSummaries.hlsChunkSummary(
+                                task.hlsDone.count { it },
+                                task.hlsTotalSegments,
                             ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            "流媒体分片图按已合并的进度画：绿 = 已合并 · 亮绿 = 正在处理的一段 · " +
-                                "灰 = 还没合并（后面的段可能已在同时下载，合并进度以绿色为准）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        ) {
+                            ChunkMapView(
+                                cells = ChunkMap.hlsCells(
+                                    task.hlsDone,
+                                    running = task.status == TaskStatus.RUNNING,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "流媒体分片图按已合并的进度画：绿 = 已合并 · 亮绿 = 正在处理的一段 · " +
+                                    "灰 = 还没合并（后面的段可能已在同时下载，合并进度以绿色为准）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 // v3.5: a single-stream task has no chunks to
@@ -10342,42 +10640,59 @@ fun TaskCard(
                 // connections the record does not track
                 // individually, so HLS tasks honestly show no
                 // rows (their map above is the progress view).
-                if (task.status == TaskStatus.RUNNING && task.connInfos.isNotEmpty()) {
+                // v8.8.0 Step C: collapsed by default (the
+                // summary carries the live count + total
+                // speed); the v3.9 cap-held note folds into
+                // this same block — it is the same connection
+                // story, and it can appear while connInfos is
+                // momentarily empty, so the block renders
+                // when either is present.
+                if (task.status == TaskStatus.RUNNING &&
+                    (task.connInfos.isNotEmpty() || task.connCapHeld)
+                ) {
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        "连接明细（每秒刷新）：",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    task.connInfos.forEachIndexed { i, ci ->
-                        InfoRow(
-                            if (ci.chunkIndex >= 0) {
-                                "连接 ${i + 1}（分片 ${ci.chunkIndex + 1}）："
-                            } else {
-                                "连接 ${i + 1}（整条流）："
-                            },
-                            "${Format.speed(ci.speedBps)} · 已下 " +
-                                "${Format.size(ci.downloaded)} / ${Format.size(ci.total)}",
-                        )
+                    CollapsibleSection(
+                        key = CollapseSections.TASK_CONN_DETAIL,
+                        title = "连接明细",
+                        summary = if (task.connInfos.isNotEmpty()) {
+                            CollapseSummaries.connDetailSummary(task.connInfos)
+                        } else {
+                            "全局连接上限在分摊"
+                        },
+                    ) {
+                        task.connInfos.forEachIndexed { i, ci ->
+                            InfoRow(
+                                if (ci.chunkIndex >= 0) {
+                                    "连接 ${i + 1}（分片 ${ci.chunkIndex + 1}）："
+                                } else {
+                                    "连接 ${i + 1}（整条流）："
+                                },
+                                "${Format.speed(ci.speedBps)} · 已下 " +
+                                    "${Format.size(ci.downloaded)} / ${Format.size(ci.total)}",
+                            )
+                        }
+                        // v3.9: the global connection cap is
+                        // holding this task below the count it
+                        // would open on its own (see
+                        // ConnectionBudget) — say so here, with
+                        // the live numbers, where the effect is
+                        // visible. connCapHeld is only ever set
+                        // by the segmented engine; task.threads
+                        // is the count it is aiming for.
+                        if (task.connCapHeld) {
+                            if (task.connInfos.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            Text(
+                                "全局连接上限在分摊：所有任务合计最多 " +
+                                    "${DownloadCenter.globalConnectionCap} 条连接，这个任务想要 " +
+                                    "${task.threads} 条、现在 ${task.connInfos.size} 条在跑。" +
+                                    "其他任务下完会自动补上；也可以到设置 → 下载把上限调高。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                }
-                // v3.9: the global connection cap is holding
-                // this task below the count it would open on
-                // its own (see ConnectionBudget) — say so here,
-                // with the live numbers, where the effect is
-                // visible. connCapHeld is only ever set by the
-                // segmented engine; task.threads is the count it
-                // is aiming for.
-                if (task.status == TaskStatus.RUNNING && task.connCapHeld) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "全局连接上限在分摊：所有任务合计最多 " +
-                            "${DownloadCenter.globalConnectionCap} 条连接，这个任务想要 " +
-                            "${task.threads} 条、现在 ${task.connInfos.size} 条在跑。" +
-                            "其他任务下完会自动补上；也可以到设置 → 下载把上限调高。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 if (task.sources.isNotEmpty()) {
                     InfoRow("下载源：", "${1 + task.sources.size} 个地址（含镜像）")
@@ -10422,13 +10737,29 @@ fun TaskCard(
                     }
                     if (profileRows.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            "服务器画像（都是实际下载里记下来的，没数据的就不显示）：",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        for (row in profileRows) {
-                            InfoRow(row.label, row.value)
+                        // v8.8.0 Step C: the profile is a data
+                        // block — collapsed by default. The
+                        // summary picks the resume story + peak
+                        // connections (see CollapseSummaries
+                        // .profileSummary); the heading's "没数
+                        // 据的就不显示" note stays true because
+                        // the whole block only renders when rows
+                        // exist.
+                        CollapsibleSection(
+                            key = CollapseSections.TASK_SERVER_PROFILE,
+                            title = "服务器画像",
+                            summary = CollapseSummaries.profileSummary(
+                                profileRows,
+                            ) ?: "共 ${profileRows.size} 行",
+                        ) {
+                            Text(
+                                "都是实际下载里记下来的，没数据的就不显示。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            for (row in profileRows) {
+                                InfoRow(row.label, row.value)
+                            }
                         }
                     }
                 }
@@ -10442,8 +10773,18 @@ fun TaskCard(
                 // already recomposes on the 1 s liveTick, and the
                 // allowance is recomputed live inside — no new
                 // polling here.
+                // v8.8.0 Step C: collapsed by default like the
+                // other connection data — the summary IS the
+                // budget line itself (shortened when long).
                 DownloadCenter.connectionBudgetLineFor(task)?.let { line ->
-                    InfoRow("连接预算：", line)
+                    Spacer(Modifier.height(6.dp))
+                    CollapsibleSection(
+                        key = CollapseSections.TASK_CONN_BUDGET,
+                        title = "连接预算",
+                        summary = CollapseSummaries.ellipsize(line, 48),
+                    ) {
+                        InfoRow("连接预算：", line)
+                    }
                 }
                 // v1.9: proxy marker — while a proxy is active,
                 // this task's connections ride it (FTP excepted:

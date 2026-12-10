@@ -734,6 +734,26 @@ object DownloadCenter {
         }
 
     /**
+     * v8.8.0 Step C: per-section expanded state for the
+     * default-collapsed data blocks (see CollapseSections for
+     * the key list and the design card). One boolean per
+     * section, key "collapse_<section>"; default false =
+     * collapsed, including for users upgrading from older
+     * builds, who have no such keys at all — no old preference
+     * is ever read as expanded. Deliberately NOT in
+     * settingsJson / applySettingsJson: expanded/collapsed is
+     * per-device chrome, not a setting to migrate with a
+     * backup. Unknown keys collapse too (see
+     * CollapseSections.defaultExpanded).
+     */
+    fun isCollapseExpanded(key: String): Boolean =
+        pBool(CollapseSections.prefKey(key), CollapseSections.defaultExpanded(key))
+
+    fun setCollapseExpanded(key: String, expanded: Boolean) {
+        prefs().edit().putBoolean(CollapseSections.prefKey(key), expanded).apply()
+    }
+
+    /**
      * v1.6: WiFi+mobile dual channel (best effort). Default OFF.
      * When on, the service asks the system for a cellular network
      * and the engine alternates connections between the two; when
