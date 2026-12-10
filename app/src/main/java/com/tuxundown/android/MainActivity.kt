@@ -3609,7 +3609,7 @@ fun DownApp() {
                         // v8.9.0 audit round 73 (Step B, item 3):
                         // a multi-select create is a BATCH — the
                         // same 100-link caliber as a multi-line
-                        // paste / .txt import ([LinkExtract.capBatch],
+                        // paste / .txt import ([LinkExtract.MAX_LINKS],
                         // v6.3 round 48). Before this the dialog
                         // created every ticked resource with no cap
                         // at all (one "全选" tap on a 600-resource
@@ -3617,7 +3617,7 @@ fun DownApp() {
                         // own doc already claimed this path was
                         // capped at 100. The overflow is counted
                         // and named in the summary, never silent.
-                        val cappedChosen = LinkExtract.capBatch(chosen)
+                        val cappedChosen = chosen.take(LinkExtract.MAX_LINKS)
                         val chosenDropped = chosen.size - cappedChosen.size
                         // v1.9: closing keeps the session — the
                         // home screen can reopen this same list.
