@@ -14,8 +14,8 @@ import org.junit.Test
 class HelpTopicsTest {
 
     @Test
-    fun has45Topics() {
-        assertEquals(45, HelpTopics.topics.size)
+    fun has46Topics() {
+        assertEquals(46, HelpTopics.topics.size)
     }
 
     @Test
@@ -41,6 +41,7 @@ class HelpTopicsTest {
             "统计页的『最快纪录』是什么？",
             "短链接要先展开吗？",
             "复制链接后打开 App 时的提示是怎么回事？",
+            "下载完成了，会通知我吗？",
             "下载失败了，会通知我吗？",
             "文件页的『一键对账』是什么？",
             "下完的文件能直接删吗？「删除文件」和删记录有什么区别？",

@@ -198,6 +198,34 @@ class UpdateCheckTest {
     }
 
     @Test
+    fun compareVersions_9xBoundaryCasesPinThe9_3Upgrade() {
+        // v9.3.0 (user feedback round): the exact pair this
+        // release crosses. An installed 9.3.0 must be told
+        // "already latest", never offered its own release as
+        // an update — and an 8.x install must still be offered
+        // 9.3.0, which is the correct behaviour the user saw.
+        assertTrue(UpdateCheck.compareVersions("9.3.0", "9.2.0") > 0)
+        assertTrue(UpdateCheck.isNewer("9.3.0", "9.2.0"))
+        assertTrue(UpdateCheck.isNewer("v9.3.0", "9.2.0"))
+        assertFalse(UpdateCheck.isNewer("9.3.0", "9.3.0"))
+        assertFalse(UpdateCheck.isNewer("v9.3.0", "9.3.0"))
+        assertEquals(0, UpdateCheck.compareVersions("9.3.0", "9.3.0"))
+        assertEquals(0, UpdateCheck.compareVersions("v9.3.0", "9.3.0"))
+        // The About wiring compares the parsed tag (v stripped
+        // by parseLatest) with the installed versionName: equal
+        // strings take the "已经是最新版本" branch, never the
+        // "发现新版本" one.
+        val latest = UpdateCheck.parseLatest(
+            """{"tag_name": "v9.3.0", "body": "", "assets": [{"name": "TuxunDown-v9.3.0.apk",
+                "browser_download_url": "https://example.com/TuxunDown-v9.3.0.apk"}]}"""
+        )
+        assertNotNull(latest)
+        assertEquals("9.3.0", latest!!.version)
+        assertFalse(UpdateCheck.isNewer(latest.version, "9.3.0"))
+        assertTrue(UpdateCheck.isNewer("9.3.0", "8.5.0"))
+    }
+
+    @Test
     fun parseLatest_picksTheApkAsset() {
         val json = """
             {
