@@ -896,7 +896,7 @@ fun DownApp() {
     val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "9.1.0"
+        }.getOrNull() ?: "9.2.0"
     }
     var showGuide by remember {
         // v2.2 safe mode: after 2+ consecutive crashes, first-
@@ -9458,9 +9458,10 @@ fun GuideOverlay(version: String, onDone: () -> Unit) {
             "在服务器按单条连接限速时，速度可以达到浏览器单线程的数倍乃至十几倍。" +
             "免费开源，没有广告，不用注册账号。",
         "本版更新（v$version）" to
-            "· 设置和备份都重新查了一遍：46 个设置键逐个核过，界面入口、真的生效、进备份、恢复后应用四项全过，没有发现问题；旧备份照样能导入。\n" +
-            "· 导入备份不再弄丢本地数据：以前备份里的统计数字写错类型会把计数清零、学习数据整段写坏会把整张学习表抹掉，现在写错的就留着原来的数、整段坏的就留着整张表，好的部分照常恢复；导入后桌面小部件立刻刷新，不用再等下一次下载。\n" +
-            "· 帮助里多了备份恢复的话题：讲了旧备份导入后统计和学习数据会怎样、备份里不带密码，导入的任务先是暂停状态。已知限制多了一条：导入的任务条数和很长的设置值没有单独上限，只受 32 MB 文件大小限制。\n" +
+            "· 解压失败不再说假话：以前不管清没清干净，卡片都说「已清理解出一半的文件」。现在清干净了才这么说，清不掉就明说「部分文件可能还留在下载目录里」，也不会弹窗问你。\n" +
+            "· 同名文件夹依次起名：同一个压缩包反复解压，解出的文件夹依次叫「名」「名 (1)」「名 (2)」，不会互相盖掉。\n" +
+            "· 校验没对上，不再自动打开：下载完校验对不上的文件，以前会照常自动打开、APK 还会直接弹出安装。现在完成时不自动打开也不自动安装，卡片上会明说；你自己点打开、点安装照常能用。没给校验值、没做校验的任务不受影响。\n" +
+            "· 帮助与已知限制同步：帮助多了「下完能自动打开吗？」的话题，解压话题也按新口径改了；已知限制多了一条，讲解压失败时清不掉的半成品不会弹窗问你。\n" +
             "· 升级方式不变：签名和以前一致，直接覆盖安装，任务记录都保留；没有新增权限，也没有新增第三方组件",
         "核心用法" to
             "点「新建下载」，把链接粘进来就行：\n" +
@@ -9973,7 +9974,7 @@ fun TaskCard(
         val version = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .versionName
-        }.getOrNull() ?: "9.1.0"
+        }.getOrNull() ?: "9.2.0"
         val cm = ctx.getSystemService(
             android.content.Context.CLIPBOARD_SERVICE,
         ) as android.content.ClipboardManager
