@@ -3,6 +3,7 @@ package com.tuxundown.android
 import com.tuxundown.android.core.Reconcile
 import com.tuxundown.android.core.TaskStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -133,5 +134,131 @@ class ReconcileTest {
         assertEquals(777L, t.totalSize)
         assertEquals(777L, t.downloaded)
         assertEquals(4242L, t.finishedAt)
+    }
+
+    // ---- v8.8.0 Step B: ".pending-<id>-<name>" leftovers ----
+
+    @Test
+    fun pendingNamingRecognition() {
+        assertTrue(Reconcile.isPendingLeftover(".pending-1797483774-TuxunGo-3.2.7.apk"))
+        assertEquals(
+            1797483774L,
+            Reconcile.pendingId(".pending-1797483774-TuxunGo-3.2.7.apk"),
+        )
+        assertEquals(
+            "TuxunGo-3.2.7.apk",
+            Reconcile.pendingRealName(".pending-1797483774-TuxunGo-3.2.7.apk"),
+        )
+        assertEquals(1L, Reconcile.pendingId(".pending-1-a"))
+        assertEquals("a", Reconcile.pendingRealName(".pending-1-a"))
+        for (name in listOf(
+            "TuxunGo-3.2.7.apk",
+            "x.pending-1-a.apk", // must START with .pending-
+            ".pending-abc-a.apk", // id not numeric
+            ".pending-123-", // nothing after the id
+            ".pending-123", // no real name at all
+            ".pending--a.apk", // empty id
+            ".pending-", // prefix only
+            "a.part",
+        )) {
+            assertFalse("'$name' is not a .pending leftover", Reconcile.isPendingLeftover(name))
+            assertEquals(null, Reconcile.pendingRealName(name))
+        }
+    }
+
+    @Test
+    fun pendingSplitOutOfUnclaimed() {
+        val now = 1_000_000L
+        val r = Reconcile.reconcile(
+            emptyList(), emptyMap(),
+            listOf(
+                scan("u1", ".pending-1797483774-TuxunGo-3.2.7.apk", 50, mod = now - 120_000),
+                scan("u2", "done.apk", 60, mod = now - 120_000),
+            ),
+            nowMs = now,
+        )
+        assertEquals(listOf("u1"), r.pending.map { it.uri })
+        assertEquals(listOf("u2"), r.unclaimed.map { it.uri })
+        assertTrue(r.pendingOwnershipUnverifiable)
+        assertFalse(r.isClean)
+    }
+
+    @Test
+    fun pendingOwnedByActiveDownloadIsNotListed() {
+        val now = 1_000_000L
+        val active = Reconcile.ActiveDownloads(
+            ids = setOf(1797483774L), titles = setOf("Other.apk"),
+        )
+        val r = Reconcile.reconcile(
+            emptyList(), emptyMap(),
+            listOf(
+                scan("u1", ".pending-1797483774-TuxunGo-3.2.7.apk", 50, mod = now - 120_000),
+                scan("u2", ".pending-55-Other.apk", 60, mod = now - 120_000),
+                scan("u3", ".pending-66-Third.apk", 70, mod = now - 120_000),
+            ),
+            activeDownloads = active, nowMs = now,
+        )
+        // Id match (u1) and title match (u2) are still being
+        // written — neither is listed anywhere.
+        assertEquals(listOf("u3"), r.pending.map { it.uri })
+        assertTrue(r.unclaimed.isEmpty())
+    }
+
+    @Test
+    fun pendingFreshWithinGraceIsNotListed() {
+        val now = 1_000_000L
+        val r = Reconcile.reconcile(
+            emptyList(), emptyMap(),
+            listOf(
+                scan("u1", ".pending-1-a.apk", 50, mod = now - 10_000),
+                scan("u2", ".pending-2-b.apk", 60, mod = now - 120_000),
+                scan("u3", ".pending-3-c.apk", 70, mod = 0),
+            ),
+            nowMs = now,
+        )
+        // Fresh (u1) may still be written — hidden. Old (u2)
+        // is listed. Unknown age (u3) is listed too: the
+        // OrphanGrace caliber is "unknown age is NOT fresh".
+        assertEquals(listOf("u2", "u3"), r.pending.map { it.uri })
+    }
+
+    @Test
+    fun pendingClaimedUriIsNotListed() {
+        val records = listOf(rec("t1", "u1", ".pending-9-x.apk", 10))
+        val probes = mapOf(
+            "u1" to Reconcile.Probe(Reconcile.Verdict.EXISTS, ".pending-9-x.apk", 10),
+        )
+        val r = Reconcile.reconcile(
+            records, probes,
+            listOf(scan("u1", ".pending-9-x.apk", 10, mod = 1000)),
+            nowMs = 1_000_000L,
+        )
+        assertTrue(r.pending.isEmpty())
+        assertFalse(r.pendingOwnershipUnverifiable)
+    }
+
+    @Test
+    fun pendingNeverPairsWithGhosts() {
+        val ghost = rec("g", "u-gone", "movie.mp4", 100)
+        val probes = mapOf("u-gone" to Reconcile.Probe(Reconcile.Verdict.MISSING))
+        val r = Reconcile.reconcile(
+            listOf(ghost), probes,
+            listOf(scan("s1", ".pending-7-movie.mp4", 100, mod = 1000)),
+            nowMs = 1_000_000L,
+        )
+        // A half-finished file is never a "same file" lead
+        // for a ghost record — it stays in its own group.
+        assertTrue(r.pairs.isEmpty())
+        assertEquals(listOf("s1"), r.pending.map { it.uri })
+    }
+
+    @Test
+    fun pendingFlagFalseWhenNoneListed() {
+        val r = Reconcile.reconcile(
+            emptyList(), emptyMap(), listOf(scan("u1", "a.zip", 10)),
+        )
+        assertTrue(r.pending.isEmpty())
+        assertFalse(r.pendingOwnershipUnverifiable)
+        assertFalse(r.isClean) // unclaimed a.zip, not pending
     }
 }

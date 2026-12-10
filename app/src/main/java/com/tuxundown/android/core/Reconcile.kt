@@ -27,6 +27,33 @@ package com.tuxundown.android.core
  * - A MediaStore record that still EXISTS under a different
  *   live DISPLAY_NAME is a rename: offer a savedName refresh.
  * - NOTHING in this file disposes of anything. It only reports.
+ *
+ * v8.8.0 Step B: ".pending-<id>-<name>" leftovers. Those are
+ * the half-finished files the SYSTEM downloader (browser and
+ * anything else that goes through DownloadManager) leaves in
+ * the Download folder mid-download — this app never writes
+ * them (no DownloadManager anywhere, MediaStore inserts are
+ * IS_PENDING=0, only "<name>.part" is written). They used to
+ * land in [Report.unclaimed] as if they were finished
+ * products; now they are their own group, [Report.pending].
+ *
+ * Ownership caliber (do not re-litigate without new evidence):
+ * - A pending file that positively matches a RUNNING/PAUSED
+ *   download the public DownloadManager query can see — by
+ *   its DownloadManager id, or by its real file name against
+ *   the download title — is still being written and is NEVER
+ *   listed.
+ * - A pending file touched within the OrphanGrace window may
+ *   still be being written right now, so it is never listed
+ *   either (same caliber as the orphan .part scan).
+ * - Anything listed is flagged
+ *   [Report.pendingOwnershipUnverifiable]: the public query
+ *   can only ever see THIS app's own downloads (AOSP
+ *   DownloadProvider appends "uid = callingUid" without the
+ *   signature-only ACCESS_DOWNLOAD_MANAGER permission), so an
+ *   empty result never proves a browser download finished.
+ *   Listed files are therefore per-item user decisions only —
+ *   never auto-deleted, never bulk-deleted — and the UI says so.
  */
 object Reconcile {
 
@@ -71,10 +98,71 @@ object Reconcile {
         val unclaimed: List<ScanEntry>,
         val pairs: List<PossiblePair>,
         val renames: List<Rename>,
+        /** v8.8.0 Step B: system-downloader leftovers no live
+         *  download we could see claims and nothing fresh —
+         *  see the header caliber. Never auto-deleted. */
+        val pending: List<ScanEntry> = emptyList(),
+        /** v8.8.0 Step B: true whenever [pending] is
+         *  non-empty — the public DownloadManager query
+         *  cannot see other apps' downloads, so a listed
+         *  file's ownership could not be verified. The UI
+         *  must say so next to the group. */
+        val pendingOwnershipUnverifiable: Boolean = false,
     ) {
         val isClean: Boolean
             get() = ghosts.isEmpty() && unclaimed.isEmpty() &&
-                pairs.isEmpty() && renames.isEmpty()
+                pairs.isEmpty() && renames.isEmpty() && pending.isEmpty()
+    }
+
+    /** What the public DownloadManager query could see still
+     *  running or paused: DownloadManager ids and download
+     *  titles. Empty in practice for this app (it never
+     *  enqueues DownloadManager downloads) — see the header. */
+    data class ActiveDownloads(
+        val ids: Set<Long> = emptySet(),
+        val titles: Set<String> = emptySet(),
+    )
+
+    /** The DownloadManager id inside ".pending-<id>-<name>",
+     *  or null when the name is not shaped like one. */
+    fun pendingId(name: String): Long? {
+        if (!name.startsWith(".pending-")) return null
+        val rest = name.removePrefix(".pending-")
+        val dash = rest.indexOf('-')
+        if (dash <= 0) return null
+        return rest.substring(0, dash).toLongOrNull()
+    }
+
+    /** The real file name inside ".pending-<id>-<name>" — the
+     *  part after the id — or null when the name is not shaped
+     *  like one (no numeric id, or nothing after it). */
+    fun pendingRealName(name: String): String? {
+        if (!name.startsWith(".pending-")) return null
+        val rest = name.removePrefix(".pending-")
+        val dash = rest.indexOf('-')
+        if (dash <= 0 || dash == rest.length - 1) return null
+        if (rest.substring(0, dash).toLongOrNull() == null) return null
+        return rest.substring(dash + 1)
+    }
+
+    /** True when [name] is a ".pending-<digits>-<name>"
+     *  leftover (see [pendingRealName] for what counts). */
+    fun isPendingLeftover(name: String): Boolean = pendingRealName(name) != null
+
+    /**
+     * True when this pending file positively matches a live
+     * download the public query could see — by its
+     * DownloadManager id, or by its real file name against
+     * the download title. A match means "still being
+     * written": such a file is never listed as a leftover.
+     * A non-match proves nothing about other apps (see the
+     * header) — it only fails to prove the file is live.
+     */
+    fun isOwnedByActiveDownload(name: String, active: ActiveDownloads): Boolean {
+        val id = pendingId(name)
+        if (id != null && id in active.ids) return true
+        val real = pendingRealName(name)
+        return real != null && real in active.titles
     }
 
     /** File extension, lowercased, "" when the name has none. */
@@ -88,11 +176,17 @@ object Reconcile {
      * The one reconciliation pass. [probes] is keyed by record
      * savedUri; a record with NO probe entry counts as UNKNOWN
      * (nobody looked — that is not evidence the file is gone).
+     * [activeDownloads] is what the public DownloadManager
+     * query could see still running/paused; [nowMs] is the
+     * clock for the pending-freshness grace (a parameter so
+     * tests can pin it — callers pass "now").
      */
     fun reconcile(
         records: List<RecordSnap>,
         probes: Map<String, Probe>,
         scan: List<ScanEntry>,
+        activeDownloads: ActiveDownloads = ActiveDownloads(),
+        nowMs: Long = System.currentTimeMillis(),
     ): Report {
         val ghosts = ArrayList<RecordSnap>()
         var unknown = 0
@@ -111,14 +205,35 @@ object Reconcile {
             }
         }
         val claimedUris = records.mapTo(HashSet()) { it.savedUri }
-        val unclaimed = scan.filter { it.uri !in claimedUris }
+        // v8.8.0 Step B: ".pending-<id>-<name>" entries are
+        // system-downloader half-finished files, not finished
+        // products — they get their own group and never enter
+        // [unclaimed] or the pair leads. A claimed Uri is
+        // never a leftover either (a record points at it).
+        val unclaimed = ArrayList<ScanEntry>()
+        val pending = ArrayList<ScanEntry>()
+        for (s in scan) {
+            if (s.uri in claimedUris) continue
+            if (!isPendingLeftover(s.name)) {
+                unclaimed.add(s)
+                continue
+            }
+            // Still being written by a download we can see, or
+            // touched too recently to tell: never listed.
+            if (isOwnedByActiveDownload(s.name, activeDownloads)) continue
+            if (OrphanGrace.isFresh(s.modifiedAt, nowMs)) continue
+            pending.add(s)
+        }
         val pairs = ArrayList<PossiblePair>()
         for (g in ghosts) {
             for (s in unclaimed) {
                 if (isPossiblePair(g, s)) pairs.add(PossiblePair(g, s))
             }
         }
-        return Report(ghosts, unknown, unclaimed, pairs, renames)
+        return Report(
+            ghosts, unknown, unclaimed, pairs, renames,
+            pending, pending.isNotEmpty(),
+        )
     }
 
     /** The pair lead, exactly as Step A ruled it: sizes exactly

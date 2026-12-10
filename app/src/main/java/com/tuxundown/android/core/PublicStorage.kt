@@ -637,6 +637,61 @@ object PublicStorage {
     }
 
     /**
+     * v8.8.0 Step B: the downloads the public
+     * DownloadManager query can see that are still RUNNING or
+     * PAUSED — ids and titles, for matching
+     * ".pending-<id>-<name>" leftovers against a live
+     * download ([Reconcile.isOwnedByActiveDownload]).
+     * Background thread only; never throws — any failure
+     * (no service, query refused) comes back empty, and the
+     * caller treats that exactly like "nothing matched".
+     *
+     * Honest limit, read off AOSP main
+     * (DownloadProvider.getQueryBuilder): without
+     * android.permission.ACCESS_DOWNLOAD_MANAGER — a
+     * signature-only permission no third-party app can hold —
+     * the provider appends "uid = callingUid" to every query
+     * on the my_downloads URI, so DownloadManager.query()
+     * only ever returns THIS app's own downloads. This app
+     * never enqueues DownloadManager downloads, so in
+     * practice this comes back empty; an empty result NEVER
+     * proves a browser download finished. The reconcile
+     * report therefore flags every listed .pending file
+     * ownership-unverifiable and only ever deletes one at a
+     * time on the user's tap.
+     */
+    fun queryActiveSystemDownloads(context: Context): Reconcile.ActiveDownloads {
+        val dm = runCatching {
+            context.getSystemService(Context.DOWNLOAD_SERVICE)
+                as android.app.DownloadManager
+        }.getOrNull() ?: return Reconcile.ActiveDownloads()
+        val cursor = runCatching {
+            dm.query(
+                android.app.DownloadManager.Query().setFilterByStatus(
+                    android.app.DownloadManager.STATUS_RUNNING or
+                        android.app.DownloadManager.STATUS_PAUSED
+                )
+            )
+        }.getOrNull() ?: return Reconcile.ActiveDownloads()
+        cursor.use {
+            val ids = HashSet<Long>()
+            val titles = HashSet<String>()
+            val idIdx = it.getColumnIndex(android.app.DownloadManager.COLUMN_ID)
+            val titleIdx = it.getColumnIndex(android.app.DownloadManager.COLUMN_TITLE)
+            while (it.moveToNext()) {
+                if (idIdx >= 0) {
+                    runCatching { ids.add(it.getLong(idIdx)) }
+                }
+                if (titleIdx >= 0) {
+                    runCatching { it.getString(titleIdx) }.getOrNull()
+                        ?.takeIf { t -> t.isNotBlank() }?.let { t -> titles.add(t) }
+                }
+            }
+            return Reconcile.ActiveDownloads(ids, titles)
+        }
+    }
+
+    /**
      * v7.4 (audit round 59, C-2a): the live display name of the
      * entry at [uriString], or null when no entry provably
      * exists there. Same two mechanisms the reconcile probes
@@ -705,13 +760,6 @@ object PublicStorage {
         }
     }
 
-    private fun snapOf(task: TaskRecord) = Reconcile.RecordSnap(
-        id = task.id,
-        savedUri = task.savedUri,
-        savedName = task.savedName.ifBlank { task.fileName },
-        size = if (task.totalSize > 0) task.totalSize else task.downloaded,
-    )
-
     /** Result of a user-initiated 「删除文件」 attempt. */
     sealed interface DeleteAttempt {
         data class Finished(val outcome: DeleteFile.Outcome) : DeleteAttempt
@@ -738,21 +786,37 @@ object PublicStorage {
      * The task record is NOT touched here. Background thread
      * only (except the UI-side launch).
      */
-    fun tryDeleteSavedFile(context: Context, task: TaskRecord): DeleteAttempt {
-        val snap = snapOf(task)
+    fun tryDeleteSavedFile(context: Context, task: TaskRecord): DeleteAttempt =
+        tryDeleteUri(context, task.savedUri)
+
+    /**
+     * v8.8.0 Step B: the same honest spine as
+     * [tryDeleteSavedFile], for a file with no task record —
+     * a reconcile ".pending" leftover. Probe (the reconcile
+     * three-state probe, verbatim) -> delete ([deleteByUri])
+     * -> probe again, and [DeleteFile.outcome] maps the three
+     * facts to DELETED / ALREADY_GONE / FAILED; a FAILED
+     * direct delete on API 30+ escalates to the system delete
+     * confirmation exactly like the task path. Background
+     * thread only (except the UI-side launch).
+     */
+    fun tryDeleteUri(context: Context, uriString: String): DeleteAttempt {
+        val snap = Reconcile.RecordSnap(
+            id = "", savedUri = uriString, savedName = "", size = -1,
+        )
         fun probe(): Reconcile.Verdict? =
-            probeRecords(context, listOf(snap), emptyList())[task.savedUri]?.verdict
+            probeRecords(context, listOf(snap), emptyList())[uriString]?.verdict
         val before = probe()
         if (before == Reconcile.Verdict.MISSING) {
             return DeleteAttempt.Finished(DeleteFile.Outcome.ALREADY_GONE)
         }
-        val deleted = deleteByUri(context, task.savedUri)
+        val deleted = deleteByUri(context, uriString)
         val outcome = DeleteFile.outcome(before, deleted, probe())
         if (outcome == DeleteFile.Outcome.FAILED) {
             // The probe just proved the file is still there,
             // so whatever deleteByUri claimed, the direct
             // delete did NOT do the job: route(false, ...).
-            val sender = deleteRequestSender(context, listOf(task.savedUri))
+            val sender = deleteRequestSender(context, listOf(uriString))
             if (DeleteFile.route(false, Build.VERSION.SDK_INT, sender != null)
                 == DeleteFile.Route.ASK_SYSTEM
             ) {
@@ -773,12 +837,26 @@ object PublicStorage {
         context: Context,
         task: TaskRecord,
         confirmed: Boolean,
+    ): DeleteFile.Outcome = confirmDeleteUri(context, task.savedUri, confirmed)
+
+    /**
+     * v8.8.0 Step B: settle a ".pending" leftover delete
+     * after the system delete confirmation dialog returns —
+     * the same [DeleteFile.afterSystemConfirm] caliber as the
+     * task path. Background thread only.
+     */
+    fun confirmDeleteUri(
+        context: Context,
+        uriString: String,
+        confirmed: Boolean,
     ): DeleteFile.Outcome {
         if (!confirmed) return DeleteFile.Outcome.CANCELLED
-        val snap = snapOf(task)
+        val snap = Reconcile.RecordSnap(
+            id = "", savedUri = uriString, savedName = "", size = -1,
+        )
         val after = probeRecords(
             context, listOf(snap), emptyList(),
-        )[task.savedUri]?.verdict
+        )[uriString]?.verdict
         return DeleteFile.afterSystemConfirm(true, after)
     }
 

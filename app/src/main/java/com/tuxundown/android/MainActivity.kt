@@ -4773,6 +4773,22 @@ fun FilesScreen(onBack: () -> Unit) {
     var dupConfirm by remember { mutableStateOf(false) }
     val dupCancelFlag = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
 
+    // ---- v6.7.0 Step B: 一键对账 — report only, every
+    // disposition is a user tap (see Reconcile). Probe + scan
+    // run on a background thread, only when the user taps. ----
+    // (Declared here, before finishSysDelete: the v8.8.0
+    // Step B pending-delete path dismisses report rows from
+    // finishSysDelete, and a local fun cannot see a var
+    // declared after it.)
+    var recRunning by remember { mutableStateOf(false) }
+    var recReport by remember { mutableStateOf<Reconcile.Report?>(null) }
+    var recDismissed by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var recGhostDelete by remember { mutableStateOf<Reconcile.RecordSnap?>(null) }
+    var recAdopt by remember { mutableStateOf<Reconcile.ScanEntry?>(null) }
+    var recPair by remember { mutableStateOf<Reconcile.PossiblePair?>(null) }
+    var recRename by remember { mutableStateOf<Reconcile.Rename?>(null) }
+    var recPendingDelete by remember { mutableStateOf<Reconcile.ScanEntry?>(null) }
+
     // ---- v8.7.0: system delete confirmation (API 30+) ----
     // A user-triggered delete whose direct attempt the
     // system refused escalates to MediaStore
@@ -4800,6 +4816,12 @@ fun FilesScreen(onBack: () -> Unit) {
         val single = pending.third
         Thread {
             var gone = 0
+            // v8.8.0 Step B: record-less entries the system
+            // just deleted — a ".pending" leftover has no
+            // taskId, so there is no record to remove, but its
+            // report row must still go away once the file is
+            // provably gone.
+            val goneNoRecord = ArrayList<String>()
             for (e in entries) {
                 val verdict = PublicStorage.probeRecords(
                     context,
@@ -4824,10 +4846,16 @@ fun FilesScreen(onBack: () -> Unit) {
                             DownloadCenter.store.remove(it)
                             DownloadCenter.onRecordsRemoved(listOf(it))
                         }
+                    } else {
+                        goneNoRecord.add(e.uri)
                     }
                 }
             }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (goneNoRecord.isNotEmpty()) {
+                    recDismissed = recDismissed +
+                        goneNoRecord.map { "pending:$it" }.toSet()
+                }
                 Toast.makeText(
                     context,
                     if (single) {
@@ -4853,14 +4881,8 @@ fun FilesScreen(onBack: () -> Unit) {
 
     // ---- v6.7.0 Step B: 一键对账 — report only, every
     // disposition is a user tap (see Reconcile). Probe + scan
-    // run on a background thread, only when the user taps. ----
-    var recRunning by remember { mutableStateOf(false) }
-    var recReport by remember { mutableStateOf<Reconcile.Report?>(null) }
-    var recDismissed by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var recGhostDelete by remember { mutableStateOf<Reconcile.RecordSnap?>(null) }
-    var recAdopt by remember { mutableStateOf<Reconcile.ScanEntry?>(null) }
-    var recPair by remember { mutableStateOf<Reconcile.PossiblePair?>(null) }
-    var recRename by remember { mutableStateOf<Reconcile.Rename?>(null) }
+    // run on a background thread, only when the user taps.
+    // (State lives above, before finishSysDelete.) ----
 
     fun startReconcile() {
         recRunning = true
@@ -4883,7 +4905,14 @@ fun FilesScreen(onBack: () -> Unit) {
             val scanEntries = scanned.map {
                 Reconcile.ScanEntry(it.uri.toString(), it.name, it.size, it.modifiedAt)
             }
-            val report = Reconcile.reconcile(snaps, probes, scanEntries)
+            // v8.8.0 Step B: the public DownloadManager query
+            // for still-running/paused downloads — what it can
+            // see decides which .pending leftovers are still
+            // being written (never listed). It can only see
+            // this app's own downloads, so a listed file's
+            // ownership stays unverified (see Reconcile).
+            val active = PublicStorage.queryActiveSystemDownloads(context)
+            val report = Reconcile.reconcile(snaps, probes, scanEntries, active)
             // v6.7.0 Step C: ghost snapshot refresh moment 3 of
             // 3 — reconciliation already probed, so its verdicts
             // feed the shared snapshot instead of probing twice.
@@ -4891,6 +4920,60 @@ fun FilesScreen(onBack: () -> Unit) {
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 recRunning = false
                 recReport = report
+            }
+        }.start()
+    }
+
+    // ---- v8.8.0 Step B: delete one ".pending" leftover.
+    // User-tapped, one file at a time — never bulk, never
+    // automatic. The delete itself is the same honest spine
+    // as a task's 「删除文件」 (PublicStorage.tryDeleteUri:
+    // probe -> delete -> re-probe); a direct delete the
+    // system refuses escalates to the shared system
+    // confirmation via sysDeletePending (blank taskId: no
+    // record exists for a leftover, so finishSysDelete only
+    // re-probes the file). A FAILED outcome leaves the row
+    // in place so the user can retry. ----
+    fun pendingDeleteText(outcome: DeleteFile.Outcome, name: String): String = when (outcome) {
+        DeleteFile.Outcome.DELETED -> "半成品「$name」已删除"
+        DeleteFile.Outcome.ALREADY_GONE -> "「$name」已经不在了，不用再删"
+        DeleteFile.Outcome.FAILED -> "没删掉，系统没有允许删除；文件还在"
+        DeleteFile.Outcome.CANCELLED -> "已取消删除，文件还在"
+    }
+
+    fun deletePendingLeftover(s: Reconcile.ScanEntry) {
+        Thread {
+            when (val attempt = PublicStorage.tryDeleteUri(context, s.uri)) {
+                is PublicStorage.DeleteAttempt.Finished -> {
+                    val outcome = attempt.outcome
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        // Only a file provably gone leaves the
+                        // report; a FAILED delete stays listed.
+                        if (outcome != DeleteFile.Outcome.FAILED) {
+                            recDismissed = recDismissed + "pending:${s.uri}"
+                        }
+                        reloadKey++
+                        Toast.makeText(
+                            context, pendingDeleteText(outcome, s.name),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+                is PublicStorage.DeleteAttempt.NeedsConfirm -> {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        sysDeletePending = Triple(
+                            listOf(
+                                DownloadedFiles.Entry(
+                                    s.name, s.uri, s.size, s.modifiedAt, "",
+                                ),
+                            ),
+                            0, true,
+                        )
+                        sysDeleteLauncher.launch(
+                            IntentSenderRequest.Builder(attempt.sender).build(),
+                        )
+                    }
+                }
             }
         }.start()
     }
@@ -5157,7 +5240,8 @@ fun FilesScreen(onBack: () -> Unit) {
                     }
                     if (report.isClean && report.unknownCount == 0) {
                         Text(
-                            "对账结果：记录和文件都对得上，没有幽灵记录、没有无主文件。",
+                            "对账结果：记录和文件都对得上，没有幽灵记录、" +
+                                "没有无主文件，也没有系统下载器留下的半成品。",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -5170,6 +5254,7 @@ fun FilesScreen(onBack: () -> Unit) {
                         "pair:${it.ghost.id}:${it.scan.uri}" !in recDismissed
                     }
                     val renamesShown = report.renames.filter { "rename:${it.record.id}" !in recDismissed }
+                    val pendingShown = report.pending.filter { "pending:${it.uri}" !in recDismissed }
                     if (ghostsShown.isNotEmpty()) {
                         Text(
                             "幽灵记录（记录还在、文件已不在）${ghostsShown.size} 条：",
@@ -5240,6 +5325,48 @@ fun FilesScreen(onBack: () -> Unit) {
                                 TextButton(onClick = { recAdopt = s }) { Text("认领为已完成记录") }
                                 TextButton(onClick = {
                                     recDismissed = recDismissed + "scan:${s.uri}"
+                                }) { Text("忽略") }
+                            }
+                        }
+                    }
+                    // ---- v8.8.0 Step B: system-downloader
+                    // leftovers. Their own group — they are
+                    // half-finished files, not finished
+                    // products, and they are NOT this app's
+                    // downloads. Listed only, one tap at a
+                    // time, never automatic. ----
+                    if (pendingShown.isNotEmpty()) {
+                        Text(
+                            "系统下载器留下的半成品（不是本 App 下的）${pendingShown.size} 个：",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                        if (report.pendingOwnershipUnverifiable) {
+                            Text(
+                                "这些是浏览器等走系统下载器的下载中途留下的半成品，" +
+                                    "名字像 .pending-数字-原名；不是本 App 下的，" +
+                                    "删了不影响本 App 的任何任务。本 App 查不到别的 App " +
+                                    "有没有正在下（系统只让每个 App 查自己的下载），" +
+                                    "刚改过的文件这次也没列出来；删之前请确认浏览器里" +
+                                    "没有正在下这个文件。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        for (s in pendingShown) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${s.name}（${Format.size(s.size)}）",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { recPendingDelete = s }) { Text("删除") }
+                                TextButton(onClick = {
+                                    recDismissed = recDismissed + "pending:${s.uri}"
                                 }) { Text("忽略") }
                             }
                         }
@@ -5549,6 +5676,34 @@ fun FilesScreen(onBack: () -> Unit) {
             },
             dismissButton = {
                 TextButton(onClick = { recRename = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // ---- v8.8.0 Step B: delete one ".pending" leftover.
+    // Only the file goes; there is no task record for it,
+    // and deleting it never touches this app's tasks. ----
+    if (recPendingDelete != null) {
+        val s = recPendingDelete!!
+        AlertDialog(
+            onDismissRequest = { recPendingDelete = null },
+            title = { Text("删掉这个半成品？") },
+            text = {
+                Text(
+                    "「${s.name}」（${Format.size(s.size)}）是系统下载器留下的半成品，" +
+                        "不是本 App 下的；删了只删这个文件，不影响本 App 的任何任务。" +
+                        "删之前请确认浏览器里没有正在下这个文件——删了正在下的，" +
+                        "那边的下载会失败。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    recPendingDelete = null
+                    deletePendingLeftover(s)
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { recPendingDelete = null }) { Text("取消") }
             },
         )
     }
