@@ -896,7 +896,7 @@ fun DownApp() {
     val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "8.9.0"
+        }.getOrNull() ?: "9.0.0"
     }
     var showGuide by remember {
         // v2.2 safe mode: after 2+ consecutive crashes, first-
@@ -9448,10 +9448,9 @@ fun GuideOverlay(version: String, onDone: () -> Unit) {
             "在服务器按单条连接限速时，速度可以达到浏览器单线程的数倍乃至十几倍。" +
             "免费开源，没有广告，不用注册账号。",
         "本版更新（v$version）" to
-            "· 嗅探修了签名直链：页面里的链接常把 & 写成 &amp;，以前原样传给服务器会校验失败，带签名的直链下不了。现在解码后再下，签名直链能直接用了。图特别多的页面会按预算截断，截断时明说「没能在限定时间内读完」，不再怪动态加载。\n" +
-            "· 内置浏览器里登录过的站，点「嗅探当前页」会带着登录状态去抓，登录墙后的资源也能列出来；登录状态只发给同一个站，不会带去别的站。直接粘贴链接嗅探没有登录状态，登录墙后的资源还是嗅不到，要先在内置浏览器里登录再点嗅探。\n" +
-            "· 嗅探多选一次最多建 100 个任务：资源特别多的页上全选也不会一次建几百个任务，超出的会明说「另有 N 个这次没处理」，分批再勾就行。\n" +
-            "· 帮助与已知限制同步了：新话题讲了登录嗅探和 100 个上限，已知限制多了粘贴嗅探无登录态、多选 100 上限、链接里 %2E 编码认不出类型这三条。\n" +
+            "· 删掉一条任务记录，通知和小部件马上跟着变：失败任务的通知跟着撤掉，不留点了没反应的重试按钮；删掉收尾中的任务卡，之后再下完的任务合并出的完成汇总里不再出现已删文件的名字（已经发出的那条完成通知本身不撤，文件还在，打开、分享照样能用）；桌面小部件随删记录即时重画，删掉最后一张失败记录后「全部继续」按钮立刻消失。\n" +
+            "· 磁贴和小部件在收尾那几秒可能各说各的：没有进行中的任务、又在收尾、又有已暂停任务的几秒里，磁贴先说「已暂停 N 个」，小部件和通知先说「正在收尾…」，两边都是真的，等收尾结束就一致。这条已记进已知限制。\n" +
+            "· 帮助与已知限制同步了：新话题讲了删记录后通知和小部件的变化，已知限制多了磁贴那几秒各说各的一条。\n" +
             "· 升级方式不变：签名和以前一致，直接覆盖安装，任务记录都保留；没有新增权限，也没有新增第三方组件",
         "核心用法" to
             "点「新建下载」，把链接粘进来就行：\n" +
@@ -9964,7 +9963,7 @@ fun TaskCard(
         val version = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .versionName
-        }.getOrNull() ?: "8.9.0"
+        }.getOrNull() ?: "9.0.0"
         val cm = ctx.getSystemService(
             android.content.Context.CLIPBOARD_SERVICE,
         ) as android.content.ClipboardManager
