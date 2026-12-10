@@ -1,5 +1,6 @@
 package com.tuxundown.android
 
+import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -138,6 +139,7 @@ import com.tuxundown.android.core.DaySeries
 import com.tuxundown.android.core.DeleteFile
 import com.tuxundown.android.core.Diagnostics
 import com.tuxundown.android.core.DownloadCenter
+import com.tuxundown.android.core.DownloadService
 import com.tuxundown.android.core.DownloadedFiles
 import com.tuxundown.android.core.DuplicateFinder
 import com.tuxundown.android.core.TaskPriority
@@ -8750,6 +8752,30 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                 }
+                // v9.3.0 (Step E): the completion channel's own
+                // state — the app-level permission above cannot
+                // see it. A blocked download_complete channel
+                // drops every completion/failure post silently
+                // while the status line still says 通知已开启.
+                // Unknown (no channel yet / read failed) renders
+                // nothing, the same caliber as the status line;
+                // the existing statusLine wording is untouched.
+                // No "go enable" button (design card §5).
+                val completeChannelLine = runCatching {
+                    NotificationStatus.channelBlockedLine(
+                        context.getSystemService(NotificationManager::class.java)
+                            ?.getNotificationChannel(DownloadService.COMPLETE_CHANNEL)
+                            ?.let { it.importance == NotificationManager.IMPORTANCE_NONE }
+                    )
+                }.getOrNull()
+                if (completeChannelLine != null) {
+                    Text(
+                        completeChannelLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8763,7 +8789,21 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("下载完成提示音")
+                    Column(Modifier.weight(1f)) {
+                        Text("下载完成提示音")
+                        // v9.3.0 (Step E): the switch defaults
+                        // OFF, so "no sound" is the switch
+                        // working as set — say so, instead of
+                        // letting it read as a broken
+                        // notification. The switch itself still
+                        // governs sound only; the notification
+                        // still posts either way.
+                        Text(
+                            "关着的时候，下完没有提示音；完成通知本身还是会出现在通知栏。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Switch(checked = soundOn, onCheckedChange = onSound)
                 }
                 Row(

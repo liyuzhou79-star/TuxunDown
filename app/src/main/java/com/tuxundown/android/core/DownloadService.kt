@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.tuxundown.android.MainActivity
 
@@ -2302,6 +2303,15 @@ class DownloadService : Service() {
             // The widget's "last completed" state rides along,
             // like it does on progress posts.
             com.tuxundown.android.widget.WidgetUpdater.refresh(this)
+        }.onFailure { e ->
+            // v9.3.0 (Step E): this whole post used to be a
+            // silent runCatching — on a ROM that throws from
+            // notify() the completion vanished with no trace
+            // anywhere. The post still best-effort (a
+            // notification failure must never fail the
+            // download), but the throwing class is now in
+            // logcat, same caliber as Step D's delete logging.
+            Log.w("DownloadService", "completion notification post failed: ${e.javaClass.simpleName}")
         }
     }
 
@@ -2620,7 +2630,12 @@ class DownloadService : Service() {
         private const val NOTIF_ID = 1
         // v2.5: completion notifications live apart from the
         // foreground progress notification.
-        private const val COMPLETE_CHANNEL = "download_complete"
+        // v9.3.0 (Step E): public, not private — the settings
+        // 「提示」 group reads this channel's live importance
+        // to say whether it was blocked at system level (the
+        // one silent-drop cause the app-level permission read
+        // cannot see); the id string itself is unchanged.
+        const val COMPLETE_CHANNEL = "download_complete"
         private const val COMPLETE_NOTIF_ID = 2
         // v6.8: failure notifications ride COMPLETE_CHANNEL but
         // post under their own id — sharing id 2 would let a

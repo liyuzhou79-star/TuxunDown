@@ -84,4 +84,27 @@ object NotificationStatus {
         }
         return "通知现状：$permission；$quietText。"
     }
+
+    /**
+     * v9.3.0 (Step E): the 「下载完成」 channel's own verdict.
+     * The app-level permission read above cannot see this: a
+     * user (or the ROM's notification management) can block
+     * the one channel while the app permission stays on, and
+     * every completion / failure post is then silently dropped
+     * by the system — no exception, no log — while the status
+     * line still says 「通知已开启」. That is exactly the
+     * shape of a user reporting "no completion notification"
+     * with a post chain that is intact in code. The caller
+     * reads the channel importance live
+     * (NotificationManager.getNotificationChannel) and passes
+     * null when the channel is missing or unreadable: unknown
+     * is absent, never guessed — the same caliber as
+     * [statusLine]. Only the blocked case renders a line; a
+     * healthy channel needs no reassurance.
+     */
+    fun channelBlockedLine(channelBlocked: Boolean?): String? {
+        if (channelBlocked != true) return null
+        return "「下载完成」这个通知渠道被关掉了，完成通知和失败通知都不会出现在通知栏，" +
+            "去系统设置里打开这个渠道才会出现。"
+    }
 }

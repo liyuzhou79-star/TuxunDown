@@ -99,4 +99,28 @@ class NotificationStatusTest {
             NotificationStatus.statusLine(false, quietEnabled = true, quietActive = true),
         )
     }
+
+    // v9.3.0 (Step E): the completion channel's own verdict —
+    // a blocked channel drops every completion/failure post
+    // while the app-level line still says 通知已开启, so only
+    // the blocked case renders a line; healthy or unknown
+    // renders nothing, never a guess.
+    @Test
+    fun channelUnknownRendersNothing() {
+        assertNull(NotificationStatus.channelBlockedLine(null))
+    }
+
+    @Test
+    fun channelHealthyRendersNothing() {
+        assertNull(NotificationStatus.channelBlockedLine(false))
+    }
+
+    @Test
+    fun channelBlockedNamesTheChannelAndBothNotifications() {
+        assertEquals(
+            "「下载完成」这个通知渠道被关掉了，完成通知和失败通知都不会出现在通知栏，" +
+                "去系统设置里打开这个渠道才会出现。",
+            NotificationStatus.channelBlockedLine(true),
+        )
+    }
 }
