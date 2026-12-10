@@ -896,7 +896,7 @@ fun DownApp() {
     val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "9.0.0"
+        }.getOrNull() ?: "9.1.0"
     }
     var showGuide by remember {
         // v2.2 safe mode: after 2+ consecutive crashes, first-
@@ -9458,9 +9458,9 @@ fun GuideOverlay(version: String, onDone: () -> Unit) {
             "在服务器按单条连接限速时，速度可以达到浏览器单线程的数倍乃至十几倍。" +
             "免费开源，没有广告，不用注册账号。",
         "本版更新（v$version）" to
-            "· 删掉一条任务记录，通知和小部件马上跟着变：失败任务的通知跟着撤掉，不留点了没反应的重试按钮；删掉收尾中的任务卡，之后再下完的任务合并出的完成汇总里不再出现已删文件的名字（已经发出的那条完成通知本身不撤，文件还在，打开、分享照样能用）；桌面小部件随删记录即时重画，删掉最后一张失败记录后「全部继续」按钮立刻消失。\n" +
-            "· 磁贴和小部件在收尾那几秒可能各说各的：没有进行中的任务、又在收尾、又有已暂停任务的几秒里，磁贴先说「已暂停 N 个」，小部件和通知先说「正在收尾…」，两边都是真的，等收尾结束就一致。这条已记进已知限制。\n" +
-            "· 帮助与已知限制同步了：新话题讲了删记录后通知和小部件的变化，已知限制多了磁贴那几秒各说各的一条。\n" +
+            "· 设置和备份都重新查了一遍：46 个设置键逐个核过，界面入口、真的生效、进备份、恢复后应用四项全过，没有发现问题；旧备份照样能导入。\n" +
+            "· 导入备份不再弄丢本地数据：以前备份里的统计数字写错类型会把计数清零、学习数据整段写坏会把整张学习表抹掉，现在写错的就留着原来的数、整段坏的就留着整张表，好的部分照常恢复；导入后桌面小部件立刻刷新，不用再等下一次下载。\n" +
+            "· 帮助里多了备份恢复的话题：讲了旧备份导入后统计和学习数据会怎样、备份里不带密码，导入的任务先是暂停状态。已知限制多了一条：导入的任务条数和很长的设置值没有单独上限，只受 32 MB 文件大小限制。\n" +
             "· 升级方式不变：签名和以前一致，直接覆盖安装，任务记录都保留；没有新增权限，也没有新增第三方组件",
         "核心用法" to
             "点「新建下载」，把链接粘进来就行：\n" +
@@ -9973,7 +9973,7 @@ fun TaskCard(
         val version = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .versionName
-        }.getOrNull() ?: "9.0.0"
+        }.getOrNull() ?: "9.1.0"
         val cm = ctx.getSystemService(
             android.content.Context.CLIPBOARD_SERVICE,
         ) as android.content.ClipboardManager

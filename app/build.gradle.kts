@@ -12,8 +12,8 @@ android {
         applicationId = "com.tuxundown.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 81
-        versionName = "9.0.0"
+        versionCode = 82
+        versionName = "9.1.0"
         // v5.6.0 slimming (audit round 41, lever L1): keep only the
         // default resources plus English and Chinese variants. The
         // AndroidX libraries ship accessibility strings (Tab / Dialog /
