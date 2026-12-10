@@ -1887,11 +1887,12 @@ fun DownApp() {
         store.remove(task)
         // v7.5: prune the notification merge lists (and cancel
         // the failure notification when this was its last
-        // entry) — see DownloadCenter.onRecordsRemoved.
+        // entry) — and, since v9.0.0 Step B, refresh the
+        // home-screen widget too; both ride
+        // DownloadCenter.onRecordsRemoved, so a deleted queued
+        // task never leaves a stale widget behind when the
+        // service never wakes.
         DownloadCenter.onRecordsRemoved(listOf(task))
-        // v2.1: a deleted queued task may never wake the service —
-        // refresh the home-screen widget from here too.
-        com.tuxundown.android.widget.WidgetUpdater.refresh(context)
     }
 
     // v7.1 (audit round 56, Step C): queue positions for the

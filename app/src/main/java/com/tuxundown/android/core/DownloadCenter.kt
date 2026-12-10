@@ -917,11 +917,28 @@ object DownloadCenter {
      * notification when its last entry goes — same process,
      * direct call, no new IPC. No-ops until [init] has run
      * (no context, nothing to cancel through).
+     *
+     * v9.0.0 (audit round 74, Step B): the funnel also
+     * refreshes the home-screen widget. It used to prune
+     * notifications only, so a deletion that changes what
+     * the widget shows had no refresh when nothing else
+     * posted one: the notification-cancel branch deletes
+     * on a spawned thread while the drain (already woken
+     * by the same start) can exit and refresh BEFORE the
+     * removal lands, and cleanupOldRecords runs with the
+     * service dead — either way the widget kept offering
+     * 全部继续 for a FAILED record that was already gone
+     * (the tap self-heals, the display does not). enqueue /
+     * pause / deleteTask already refresh after mutating the
+     * store; the funnel does the same for every other site,
+     * reading the post-delete truth (it runs after the
+     * removal, like every other caller).
      */
     fun onRecordsRemoved(removed: List<TaskRecord>) {
         if (removed.isEmpty()) return
         val ctx = appContext ?: return
         DownloadService.onRecordsDeleted(ctx, removed.map { it.id }.toSet())
+        refreshWidget()
     }
 
     // ---- v1.9: download proxy (engine + sniffer; ProxySettings) ----
