@@ -805,6 +805,55 @@ object PublicStorage {
     }
 
     /**
+     * v9.3.0 Step D: what a single delete attempt actually
+     * did — the boolean the old callers used, PLUS the
+     * failure's kind and (for a RecoverableSecurityException)
+     * the system dialog sender the exception itself carries.
+     * [errorKind] is null when the delete worked;
+     * [exceptionClass] is the throwing class's full name, or
+     * null when nothing threw (a plain false).
+     */
+    data class DeleteDetail(
+        val deleted: Boolean,
+        val recoverableSender: IntentSender?,
+        val errorKind: DeleteFile.DeleteErrorKind?,
+        val exceptionClass: String?,
+    )
+
+    /** The last delete refusal, for the diagnostics copy
+     *  (TaskDiagnostics) — uri + kind + exception class.
+     *  Kept in memory only, never persisted, never uploaded. */
+    data class DeleteFailure(
+        val uri: String,
+        val kind: DeleteFile.DeleteErrorKind,
+        val exceptionClass: String?,
+        val atMs: Long,
+    )
+
+    @Volatile
+    var lastDeleteFailure: DeleteFailure? = null
+        private set
+
+    /** The last refusal for exactly this Uri, or null. */
+    fun lastDeleteFailureFor(uriString: String): DeleteFailure? {
+        val f = lastDeleteFailure
+        return if (f != null && f.uri == uriString) f else null
+    }
+
+    private fun noteDeleteFailure(uriString: String, detail: DeleteDetail) {
+        val kind = detail.errorKind ?: return
+        lastDeleteFailure = DeleteFailure(
+            uriString, kind, detail.exceptionClass, System.currentTimeMillis(),
+        )
+        // logcat only: kind + exception class, never the Uri
+        // (a SAF Uri carries the file name).
+        android.util.Log.w(
+            "TuxunDown",
+            "delete refused: kind=$kind ex=${detail.exceptionClass ?: "none"}",
+        )
+    }
+
+    /**
      * v7.7.0 Step C2 + v8.7.0: delete a DONE task's saved file
      * through its savedUri, honestly. Probe (the reconcile
      * three-state probe, verbatim) -> delete ([deleteByUri]:
@@ -848,17 +897,36 @@ object PublicStorage {
         if (before == Reconcile.Verdict.MISSING) {
             return DeleteAttempt.Finished(DeleteFile.Outcome.ALREADY_GONE)
         }
-        val deleted = deleteByUri(context, uriString)
+        val detail = deleteByUriDetailed(context, uriString)
+        val deleted = detail.deleted
         val outcome = DeleteFile.outcome(before, deleted, probe())
         if (outcome == DeleteFile.Outcome.FAILED) {
             // The probe just proved the file is still there,
             // so whatever deleteByUri claimed, the direct
             // delete did NOT do the job: route(false, ...).
+            // v9.3.0 Step D: two system-confirm chances, in
+            // order — the batch createDeleteRequest first,
+            // then the RecoverableSecurityException's own
+            // userAction sender when the request could not be
+            // built (on this user's Flyme the request never
+            // gets built at all, which is exactly why v8.7
+            // never showed a dialog there).
             val sender = deleteRequestSender(context, listOf(uriString))
-            if (DeleteFile.route(false, Build.VERSION.SDK_INT, sender != null)
-                == DeleteFile.Route.ASK_SYSTEM
+            when (
+                DeleteFile.routeWithFallback(
+                    directDeleted = false,
+                    sdkInt = Build.VERSION.SDK_INT,
+                    requestAvailable = sender != null,
+                    recoverableAvailable = detail.recoverableSender != null,
+                )
             ) {
-                return DeleteAttempt.NeedsConfirm(sender!!)
+                DeleteFile.Route.ASK_SYSTEM -> {
+                    return DeleteAttempt.NeedsConfirm(sender!!)
+                }
+                DeleteFile.Route.ASK_RECOVERABLE -> {
+                    return DeleteAttempt.NeedsConfirm(detail.recoverableSender!!)
+                }
+                else -> { /* honest FAILED stands */ }
             }
         }
         return DeleteAttempt.Finished(outcome)
@@ -917,50 +985,102 @@ object PublicStorage {
             runCatching { Uri.parse(it) }.getOrNull()
         }
         if (uris.isEmpty()) return null
-        return runCatching {
+        return try {
             MediaStore.createDeleteRequest(
                 context.contentResolver, uris,
             ).intentSender
-        }.getOrNull()
+        } catch (e: Throwable) {
+            // v9.3.0 Step D: this used to swallow the
+            // exception silently and return null — on this
+            // user's Flyme the request never gets built, and
+            // nothing anywhere said why. Log the throwing
+            // class (logcat only) so the next real-device
+            // run can name it; the caller still gets the
+            // honest null.
+            android.util.Log.w(
+                "TuxunDown",
+                "createDeleteRequest refused: ex=${e.javaClass.name}",
+            )
+            null
+        }
+    }
+
+    /**
+     * v9.3.0 Step D: delete one file by its Uri string, with
+     * the refusal classified instead of swallowed. The
+     * DocumentFile path stays first (SAF documents), but a
+     * refusal there now falls through to the resolver instead
+     * of returning a bare false — the resolver call is where
+     * a RecoverableSecurityException (with its userAction
+     * sender) can be caught. A failure is recorded for the
+     * diagnostics copy and logged (kind + exception class,
+     * never the Uri).
+     */
+    fun deleteByUriDetailed(context: Context, uriString: String): DeleteDetail {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull()
+            ?: return DeleteDetail(
+                deleted = false, recoverableSender = null,
+                errorKind = DeleteFile.DeleteErrorKind.BAD_URI,
+                exceptionClass = "java.lang.IllegalArgumentException",
+            ).also { noteDeleteFailure(uriString, it) }
+        val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+        if (doc != null && runCatching { doc.exists() }.getOrDefault(false)) {
+            if (runCatching { doc.delete() }.getOrDefault(false)) {
+                return DeleteDetail(true, null, null, null)
+            }
+            // Refused via the document path — fall through to
+            // the resolver below so the refusal surfaces as a
+            // typed exception instead of a bare false.
+        }
+        val detail = deleteViaResolver(context, uri)
+        if (!detail.deleted) noteDeleteFailure(uriString, detail)
+        return detail
+    }
+
+    private fun deleteViaResolver(context: Context, uri: Uri): DeleteDetail {
+        return try {
+            val rows = context.contentResolver.delete(uri, null, null)
+            if (rows > 0) {
+                DeleteDetail(true, null, null, null)
+            } else {
+                DeleteDetail(
+                    deleted = false, recoverableSender = null,
+                    errorKind = DeleteFile.DeleteErrorKind.OTHER,
+                    exceptionClass = null,
+                )
+            }
+        } catch (e: Throwable) {
+            val sender = (e as? android.app.RecoverableSecurityException)
+                ?.userAction?.actionIntent?.intentSender
+            DeleteDetail(
+                deleted = false,
+                recoverableSender = sender,
+                errorKind = DeleteFile.classifyDeleteError(e.javaClass.name),
+                exceptionClass = e.javaClass.name,
+            )
+        }
     }
 
     /** Delete one file by its Uri string; false when refused. */
-    fun deleteByUri(context: Context, uriString: String): Boolean {
-        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
-        val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
-        if (doc != null && doc.exists()) {
-            return runCatching { doc.delete() }.getOrDefault(false)
-        }
-        return runCatching {
-            context.contentResolver.delete(uri, null, null) > 0
-        }.getOrDefault(false)
-    }
+    fun deleteByUri(context: Context, uriString: String): Boolean =
+        deleteByUriDetailed(context, uriString).deleted
 
     /** Delete one orphan .part; false when the system refused. */
-    fun deleteOrphan(context: Context, orphan: OrphanPart): Boolean {
-        val doc = runCatching {
-            DocumentFile.fromSingleUri(context, orphan.uri)
-        }.getOrNull()
-        if (doc != null && doc.exists()) {
-            return runCatching { doc.delete() }.getOrDefault(false)
-        }
-        return runCatching {
-            context.contentResolver.delete(orphan.uri, null, null) > 0
-        }.getOrDefault(false)
-    }
+    fun deleteOrphan(context: Context, orphan: OrphanPart): Boolean =
+        deleteByUriDetailed(context, orphan.uri.toString()).deleted
 
-    /** Delete the task's public file (.part or finished). Best effort. */
+    /**
+     * Delete the task's public file (.part or finished). Best
+     * effort — no dialog (background path: delete-on-remove,
+     * service cleanup). v9.3.0 Step D: routed through
+     * [deleteByUriDetailed] so a refusal is classified and
+     * logged instead of silently swallowed; the record side
+     * is the caller's job, unchanged.
+     */
     fun deleteTarget(context: Context, task: TaskRecord) {
-        val resolver = context.contentResolver
         for (s in listOf(task.savedUri, task.targetUri)) {
             if (s.isBlank()) continue
-            val uri = Uri.parse(s)
-            val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
-            if (doc != null && doc.exists()) {
-                runCatching { doc.delete() }
-            } else {
-                runCatching { resolver.delete(uri, null, null) }
-            }
+            deleteByUriDetailed(context, s)
         }
     }
 

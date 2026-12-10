@@ -131,4 +131,25 @@ class TaskDiagnosticsTest {
         // No error line for a task that has none.
         assertFalse(text.contains("错误："))
     }
+
+    @Test
+    fun buildCarriesDeleteFailureLineOnlyWhenPresent() {
+        // v9.3.0 Step D: the last delete refusal for this
+        // task's saved file rides the diagnostics copy — kind
+        // + exception class, never a Uri.
+        val task = TaskRecord(
+            url = "https://example.com/f.bin",
+            status = TaskStatus.DONE,
+        )
+        val withFailure = TaskDiagnostics.build(
+            task, "9.3.0", null,
+            "系统拒绝直接删除（可走系统确认）（RecoverableSecurityException）",
+        )
+        assertTrue(withFailure.contains("删除失败原因："))
+        assertTrue(withFailure.contains("RecoverableSecurityException"))
+        // Default (no failure): no such line at all.
+        val withoutFailure = TaskDiagnostics.build(task, "9.3.0", null)
+        assertFalse(withoutFailure.contains("删除失败原因："))
+        assertFalse(withoutFailure.contains("RecoverableSecurityException"))
+    }
 }

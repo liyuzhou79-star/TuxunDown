@@ -68,7 +68,12 @@ object TaskDiagnostics {
         return if (idx >= 0) UserAgents.PRESETS[idx].first else "自定义"
     }
 
-    fun build(task: TaskRecord, appVersion: String, userUaSetting: String?): String {
+    fun build(
+        task: TaskRecord,
+        appVersion: String,
+        userUaSetting: String?,
+        deleteFailure: String? = null,
+    ): String {
         val sb = StringBuilder()
         sb.append("TuxunDown 任务诊断\n")
         sb.append("版本：v").append(appVersion).append('\n')
@@ -116,6 +121,12 @@ object TaskDiagnostics {
                 names.joinToString("、") + "（只列名字，值不外带）"
             }
         ).append('\n')
+        // v9.3.0 Step D: the last delete refusal for this
+        // task's saved file, if any — kind + exception class
+        // only, no Uri (a SAF Uri carries the file name).
+        if (!deleteFailure.isNullOrBlank()) {
+            sb.append("删除失败原因：").append(deleteFailure).append('\n')
+        }
         sb.append("（链接已去掉参数，请求头只列名字、没有值；本诊断只在本机生成，没有上传。）")
         return sb.toString()
     }

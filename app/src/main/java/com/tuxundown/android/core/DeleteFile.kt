@@ -110,7 +110,7 @@ object DeleteFile {
     // route() is the pure decision of whether a failed direct
     // delete should escalate to that dialog.
 
-    enum class Route { DONE, ASK_SYSTEM, GIVE_UP }
+    enum class Route { DONE, ASK_SYSTEM, ASK_RECOVERABLE, GIVE_UP }
 
     /**
      * DONE when the direct delete already worked; ASK_SYSTEM
@@ -122,11 +122,115 @@ object DeleteFile {
         directDeleted: Boolean,
         sdkInt: Int,
         requestAvailable: Boolean,
+    ): Route = routeWithFallback(
+        directDeleted, sdkInt, requestAvailable,
+        recoverableAvailable = false,
+    )
+
+    /**
+     * v9.3.0 Step D: what a direct delete actually died of,
+     * classified at the failure site (never by matching a
+     * localized message — see FailureClassifier). The class
+     * NAME is the input so this stays pure JVM: the Android
+     * side passes `e.javaClass.name` and never hands an
+     * exception instance in. RecoverableSecurityException
+     * must be tested FIRST — its name contains
+     * "SecurityException" too.
+     */
+    enum class DeleteErrorKind { RECOVERABLE, DENIED, BAD_URI, OTHER }
+
+    fun classifyDeleteError(className: String?): DeleteErrorKind = when {
+        className.isNullOrBlank() -> DeleteErrorKind.OTHER
+        "RecoverableSecurityException" in className -> DeleteErrorKind.RECOVERABLE
+        "SecurityException" in className -> DeleteErrorKind.DENIED
+        "IllegalArgumentException" in className -> DeleteErrorKind.BAD_URI
+        else -> DeleteErrorKind.OTHER
+    }
+
+    /** One plain line for the diagnostics copy: what kind of
+     *  refusal it was, plus the exception's own name when the
+     *  Android side captured one. */
+    fun failureText(kind: DeleteErrorKind, exceptionClass: String?): String {
+        val base = when (kind) {
+            DeleteErrorKind.RECOVERABLE -> "系统拒绝直接删除（可走系统确认）"
+            DeleteErrorKind.DENIED -> "系统拒绝删除"
+            DeleteErrorKind.BAD_URI -> "保存位置不是系统可删的地址"
+            DeleteErrorKind.OTHER -> "系统拒绝删除（原因未知）"
+        }
+        val simple = exceptionClass?.substringAfterLast('.')?.takeIf { it.isNotBlank() }
+        return if (simple != null && simple != "Exception") "$base（$simple）" else base
+    }
+
+    /**
+     * v9.3.0 Step D: the route decision with the second
+     * chance. v8.7.0 only knew ASK_SYSTEM
+     * (MediaStore.createDeleteRequest); on this user's Flyme
+     * the request never gets built (deleteRequestSender
+     * swallows the platform's exception and returns null),
+     * so a FAILED direct delete fell straight through to the
+     * bare FAILED toast with no dialog ever shown. When the
+     * direct delete died with a RecoverableSecurityException
+     * the exception itself carries a userAction PendingIntent
+     * — the official API 29+ per-file system dialog — and
+     * that sender is the ASK_RECOVERABLE route, used only
+     * when createDeleteRequest could NOT be built (the batch
+     * system request stays first choice whenever it exists).
+     */
+    fun routeWithFallback(
+        directDeleted: Boolean,
+        sdkInt: Int,
+        requestAvailable: Boolean,
+        recoverableAvailable: Boolean,
     ): Route = when {
         directDeleted -> Route.DONE
         sdkInt >= 30 && requestAvailable -> Route.ASK_SYSTEM
+        recoverableAvailable -> Route.ASK_RECOVERABLE
         else -> Route.GIVE_UP
     }
+
+    /**
+     * v9.3.0 Step D: is this Uri one createDeleteRequest can
+     * even accept? The official contract is that every item
+     * "must be hosted by MediaStore.AUTHORITY and must
+     * reference a specific media item by BaseColumns._ID" —
+     * a SAF DocumentsProvider Uri (or anything else) fails
+     * it deterministically, so the batch path partitions on
+     * it instead of feeding the whole batch to a request the
+     * platform will refuse.
+     */
+    fun isMediaStoreUri(uriString: String): Boolean {
+        val scheme = uriString.substringBefore("://", "")
+        if (scheme != "content") return false
+        val authority = uriString.substringAfter("://", "").substringBefore("/", "")
+        return authority == "media"
+    }
+
+    /**
+     * v9.3.0 Step D: the document Uri the system file
+     * manager opens for the download folder (design card
+     * §2, 「打开下载目录」). Default dir: the Download
+     * folder's document; a custom SAF tree: the document
+     * form of the tree's own id. A custom Uri that does not
+     * parse as a tree is returned as-is (the file manager
+     * may still open it); only a blank custom dir falls back
+     * to the public Download folder.
+     */
+    fun downloadDirDocumentUri(customDirUri: String): String {
+        val trimmed = customDirUri.trim()
+        if (trimmed.isEmpty()) {
+            return "content://com.android.externalstorage.documents/document/primary%3ADownload"
+        }
+        val treeId = trimmed.substringAfter("/tree/", "").substringBefore("/").trim()
+        if (treeId.isNotEmpty()) {
+            return "content://com.android.externalstorage.documents/document/$treeId"
+        }
+        return trimmed
+    }
+
+    /** Orphan cleanup result-state first line (design card
+     *  §2, wording fixed — N deleted, M not). */
+    fun orphanResultLine(deleted: Int, failed: Int): String =
+        "删掉了 $deleted 个，没删掉 $failed 个。"
 
     /**
      * The verdict after the system confirmation dialog comes

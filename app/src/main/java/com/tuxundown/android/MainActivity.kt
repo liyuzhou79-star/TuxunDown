@@ -457,6 +457,49 @@ fun shareFailureText(e: Throwable): String =
     }
 
 /**
+ * v9.3.0 Step D: open the system file manager at the
+ * download folder (design card §2, 「打开下载目录」) — the
+ * manual-delete escape hatch for when the system will not
+ * let the app delete a file itself and no system
+ * confirmation could be raised. Default dir: the public
+ * Download folder's document; a custom SAF dir: the
+ * document form of the tree (see
+ * DeleteFile.downloadDirDocumentUri). The target is only a
+ * folder view — no file is opened, moved or deleted here.
+ * When no file manager handles it, the honest toast stands
+ * (card wording, verbatim).
+ */
+fun openDownloadDir(context: android.content.Context) {
+    val uri = runCatching {
+        Uri.parse(
+            DeleteFile.downloadDirDocumentUri(DownloadCenter.downloadDirUri),
+        )
+    }.getOrNull()
+    if (uri == null) {
+        Toast.makeText(
+            context,
+            "打不开文件管理器，请手动打开文件管理器，到下载目录里删",
+            Toast.LENGTH_LONG,
+        ).show()
+        return
+    }
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(
+            uri,
+            android.provider.DocumentsContract.Document.MIME_TYPE_DIR,
+        )
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(intent) }.onFailure {
+        Toast.makeText(
+            context,
+            "打不开文件管理器，请手动打开文件管理器，到下载目录里删",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+}
+
+/**
  * v6.7.0 Step C: one batched ghost probe (see GhostSnapshot
  * for the three — and only three — refresh moments). Runs on
  * a background thread; NEVER called from the 1 s UI tick.
@@ -8092,6 +8135,58 @@ fun SettingsScreen(
     var uaCustom by remember(userAgent) { mutableStateOf(userAgent) }
     var orphanScan by remember { mutableStateOf<List<PublicStorage.OrphanPart>?>(null) }
     var orphanScanning by remember { mutableStateOf(false) }
+    // v9.3.0 Step D: orphan cleanup result state — the files
+    // the direct delete refused, and how many the direct pass
+    // already removed (design card §2: the dialog stays open
+    // as a result state instead of a bare "0/2" toast).
+    var orphanFailed by remember { mutableStateOf<List<PublicStorage.OrphanPart>?>(null) }
+    var orphanDeletedCount by remember { mutableStateOf(0) }
+    var orphanDeleting by remember { mutableStateOf(false) }
+    var orphanSysPending by remember { mutableStateOf<List<PublicStorage.OrphanPart>?>(null) }
+    // v9.3.0 Step D: the system confirmation for one batch
+    // of refused orphans. Settles by re-probing each file
+    // (confirmDeleteUri + afterSystemConfirm caliber): gone
+    // files count, files still there stay in the result
+    // state so the user can retry or open the folder.
+    val orphanSysLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val pending = orphanSysPending ?: return@rememberLauncherForActivityResult
+        orphanSysPending = null
+        val confirmed =
+            result.resultCode == android.app.Activity.RESULT_OK
+        val total = orphanDeletedCount + pending.size
+        Thread {
+            var gone = 0
+            val still = mutableListOf<PublicStorage.OrphanPart>()
+            for (o in pending) {
+                val outcome = PublicStorage.confirmDeleteUri(
+                    context, o.uri.toString(), confirmed,
+                )
+                if (outcome == DeleteFile.Outcome.DELETED ||
+                    outcome == DeleteFile.Outcome.ALREADY_GONE
+                ) {
+                    gone++
+                } else {
+                    still.add(o)
+                }
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (still.isEmpty()) {
+                    orphanFailed = null
+                    orphanScan = null
+                    Toast.makeText(
+                        context,
+                        "已删除 $total/$total 个孤儿文件",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    orphanDeletedCount += gone
+                    orphanFailed = still
+                }
+            }
+        }.start()
+    }
     fun startOrphanScan() {
         orphanScanning = true
         Thread {
@@ -8099,6 +8194,8 @@ fun SettingsScreen(
                 .getOrDefault(emptyList())
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 orphanScanning = false
+                orphanFailed = null
+                orphanDeletedCount = 0
                 orphanScan = found
             }
         }.start()
@@ -9121,13 +9218,47 @@ fun SettingsScreen(
         }
     }
     // v1.7: orphan .part scan results — list with sizes, delete on confirm.
+    // v9.3.0 Step D: a partial / total failure no longer
+    // closes the dialog with a bare "已删除 0/2" toast — it
+    // stays open as a result state (design card §2): counts
+    // + the files still there + why + open-folder / close.
     if (orphanScan != null) {
         val list = orphanScan!!
+        val failed = orphanFailed
         AlertDialog(
-            onDismissRequest = { orphanScan = null },
+            onDismissRequest = { orphanScan = null; orphanFailed = null },
             title = { Text("孤儿 .part 文件") },
             text = {
-                if (list.isEmpty()) {
+                if (failed != null) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(
+                            DeleteFile.orphanResultLine(
+                                orphanDeletedCount, failed.size,
+                            ),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        for (o in failed.take(20)) {
+                            Text(
+                                "· ${o.name}（${Format.size(o.size)}）",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (failed.size > 20) {
+                            Text(
+                                "…还有 ${failed.size - 20} 个",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "系统不让 App 直接删这些文件，请在文件管理器里手动删。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else if (list.isEmpty()) {
                     Text("没有发现孤儿文件：下载目录里的 .part 都还有任务认领。")
                 } else {
                     // v6.2 audit round 47: up to 20 file rows —
@@ -9163,28 +9294,93 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                if (list.isNotEmpty()) {
-                    TextButton(onClick = {
-                        val targets = list
-                        orphanScan = null
-                        Thread {
-                            var ok = 0
-                            for (o in targets) {
-                                if (PublicStorage.deleteOrphan(context, o)) ok++
-                            }
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                Toast.makeText(
-                                    context,
-                                    "已删除 $ok/${targets.size} 个孤儿文件",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        }.start()
-                    }) { Text("全部删除") }
+                if (failed != null) {
+                    // Opens the folder WITHOUT closing the
+                    // dialog — the user comes back to the
+                    // same failed list (design card §2).
+                    TextButton(onClick = { openDownloadDir(context) }) {
+                        Text("打开下载目录")
+                    }
+                } else if (list.isNotEmpty()) {
+                    TextButton(
+                        enabled = !orphanDeleting,
+                        onClick = {
+                            val targets = list
+                            orphanDeleting = true
+                            Thread {
+                                var ok = 0
+                                val refused =
+                                    mutableListOf<PublicStorage.OrphanPart>()
+                                for (o in targets) {
+                                    if (PublicStorage.deleteOrphan(context, o)) {
+                                        ok++
+                                    } else {
+                                        refused.add(o)
+                                    }
+                                }
+                                // The refused files get ONE
+                                // shared system confirmation —
+                                // but only the MediaStore ones
+                                // can enter a createDeleteRequest
+                                // batch at all (official
+                                // contract: every item must be
+                                // hosted by MediaStore
+                                // .AUTHORITY); SAF files go
+                                // straight to the failed list.
+                                val mediaRefused = refused.filter {
+                                    DeleteFile.isMediaStoreUri(it.uri.toString())
+                                }
+                                val otherRefused = refused.filter {
+                                    !DeleteFile.isMediaStoreUri(it.uri.toString())
+                                }
+                                val sender = if (mediaRefused.isNotEmpty()) {
+                                    PublicStorage.deleteRequestSender(
+                                        context,
+                                        mediaRefused.map { it.uri.toString() },
+                                    )
+                                } else {
+                                    null
+                                }
+                                android.os.Handler(
+                                    android.os.Looper.getMainLooper(),
+                                ).post {
+                                    orphanDeleting = false
+                                    if (refused.isEmpty()) {
+                                        orphanScan = null
+                                        Toast.makeText(
+                                            context,
+                                            "已删除 $ok/${targets.size} 个孤儿文件",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    } else if (sender != null) {
+                                        orphanDeletedCount = ok
+                                        orphanSysPending =
+                                            mediaRefused + otherRefused
+                                        val launched = runCatching {
+                                            orphanSysLauncher.launch(
+                                                IntentSenderRequest
+                                                    .Builder(sender)
+                                                    .build(),
+                                            )
+                                        }.isSuccess
+                                        if (!launched) {
+                                            orphanSysPending = null
+                                            orphanFailed = refused
+                                        }
+                                    } else {
+                                        orphanDeletedCount = ok
+                                        orphanFailed = refused
+                                    }
+                                }
+                            }.start()
+                        },
+                    ) { Text(if (orphanDeleting) "删除中…" else "全部删除") }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { orphanScan = null }) { Text("关闭") }
+                TextButton(onClick = { orphanScan = null; orphanFailed = null }) {
+                    Text("关闭")
+                }
             },
         )
     }
@@ -10012,6 +10208,12 @@ fun TaskCard(
     var quickMenuOpen by remember(task.id) { mutableStateOf(false) }
     // v7.7.0 Step C2: 「删除文件」 confirmation open state.
     var deleteFileConfirm by remember(task.id) { mutableStateOf(false) }
+    // v9.3.0 Step D: the system refused the delete AND no
+    // system confirmation could be raised — the explainer
+    // row under the button (design card §2) stays up until
+    // the next delete attempt or the file goes away. Per
+    // task, like deleteFileConfirm above.
+    var deleteFileBlocked by remember(task.id) { mutableStateOf(false) }
     // v8.7.0: ONE reporting point for every 「删除文件」
     // outcome — direct delete and the system-confirmation
     // route both end here. Only DELETED / ALREADY_GONE
@@ -10061,10 +10263,26 @@ fun TaskCard(
                 PublicStorage.confirmDeleteSavedFile(ctx, task, confirmed)
             }.getOrDefault(DeleteFile.Outcome.FAILED)
             android.os.Handler(android.os.Looper.getMainLooper()).post {
+                // v9.3.0 Step D: a FAILED return from the
+                // system dialog means the system still would
+                // not delete it — keep the explainer row up
+                // (design card §2) instead of leaving only
+                // the toast.
+                deleteFileBlocked = (outcome == DeleteFile.Outcome.FAILED)
                 reportDeleteOutcome(outcome)
             }
         }.start()
     }
+    // v9.3.0 Step D: the diagnostics copy also carries the
+    // last delete refusal for this task's saved file (kind +
+    // exception class, no Uri) — the refusal used to vanish
+    // without a trace anywhere. Declared BEFORE
+    // copyTaskDiagnostics: Kotlin local funs cannot be
+    // forward-referenced.
+    fun deleteFailureLine(): String? =
+        PublicStorage.lastDeleteFailureFor(task.savedUri)?.let {
+            DeleteFile.failureText(it.kind, it.exceptionClass)
+        }
     // v6.2 step B: the two clipboard actions live ONCE here —
     // the expanded-section diagnostics button below and the
     // quick menu both call these, never a second copy of the
@@ -10084,6 +10302,7 @@ fun TaskCard(
                 "TuxunDown 任务诊断",
                 com.tuxundown.android.core.TaskDiagnostics.build(
                     task, version, DownloadCenter.userAgent,
+                    deleteFailureLine(),
                 ),
             ),
         )
@@ -11286,6 +11505,28 @@ fun TaskCard(
                             )
                         }
                     }
+                    // v9.3.0 Step D: the system would not let
+                    // the app delete this file and no system
+                    // confirmation could be raised — say so
+                    // under the button (design card §2,
+                    // wording verbatim) with a way out, instead
+                    // of leaving only the FAILED toast. Stays
+                    // until the next delete attempt or the file
+                    // goes away (ghost hides the button and
+                    // this row with it).
+                    if (deleteFileBlocked && !isGhost) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "系统不让 App 直接删这个文件。在文件管理器里手动删掉它，删完回来，这条记录会自动标成「文件已不在」。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        CompactActionButton(
+                            "打开下载目录",
+                            onClick = { openDownloadDir(context) },
+                        )
+                    }
                     // Rename is only safe before any byte/target exists.
                     if (task.status != TaskStatus.DONE && task.status != TaskStatus.RUNNING &&
                         task.targetUri.isBlank() && task.downloaded == 0L
@@ -11475,14 +11716,40 @@ fun TaskCard(
                         )
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
                             when (attempt) {
-                                is PublicStorage.DeleteAttempt.Finished ->
+                                is PublicStorage.DeleteAttempt.Finished -> {
+                                    // v9.3.0 Step D: FAILED here
+                                    // means no system confirmation
+                                    // could be raised at all — keep
+                                    // the explainer row up (design
+                                    // card §2) instead of leaving
+                                    // only the toast.
+                                    deleteFileBlocked =
+                                        (attempt.outcome == DeleteFile.Outcome.FAILED)
                                     reportDeleteOutcome(attempt.outcome)
-                                is PublicStorage.DeleteAttempt.NeedsConfirm ->
-                                    sysDeleteLauncher.launch(
-                                        IntentSenderRequest
-                                            .Builder(attempt.sender)
-                                            .build(),
-                                    )
+                                }
+                                is PublicStorage.DeleteAttempt.NeedsConfirm -> {
+                                    deleteFileBlocked = false
+                                    // v9.3.0 Step D: launching the
+                                    // system dialog can itself throw
+                                    // (dead PendingIntent on some
+                                    // ROMs) — that used to crash on
+                                    // the main thread; now it falls
+                                    // back to the FAILED outcome +
+                                    // the explainer row.
+                                    val launched = runCatching {
+                                        sysDeleteLauncher.launch(
+                                            IntentSenderRequest
+                                                .Builder(attempt.sender)
+                                                .build(),
+                                        )
+                                    }.isSuccess
+                                    if (!launched) {
+                                        deleteFileBlocked = true
+                                        reportDeleteOutcome(
+                                            DeleteFile.Outcome.FAILED,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }.start()

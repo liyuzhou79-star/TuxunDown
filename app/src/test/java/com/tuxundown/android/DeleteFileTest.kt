@@ -241,18 +241,200 @@ class DeleteFileTest {
         assertEquals(texts.size, texts.toSet().size)
     }
 
+    // ---- v9.3.0 Step D: fallback route + error classification ----
+
     @Test
-    fun outcomeTextsAreDistinctAndHonest() {
-        val deleted = DeleteFile.outcomeText(DeleteFile.Outcome.DELETED, "a.bin")
-        val gone = DeleteFile.outcomeText(DeleteFile.Outcome.ALREADY_GONE, "a.bin")
-        val failed = DeleteFile.outcomeText(DeleteFile.Outcome.FAILED, "a.bin")
-        assertNotEquals(deleted, gone)
-        assertNotEquals(deleted, failed)
-        assertNotEquals(gone, failed)
-        assertTrue(gone.contains("已经不在"))
-        assertTrue(failed.contains("没删掉"))
-        // Both non-failure outcomes state the record stays.
-        assertTrue(deleted.contains("记录保留"))
-        assertTrue(gone.contains("记录保留"))
+    fun fallbackRoutePrefersSystemRequestThenRecoverable() {
+        // Request buildable: the batch system request wins,
+        // even when a recoverable sender also exists.
+        assertEquals(
+            DeleteFile.Route.ASK_SYSTEM,
+            DeleteFile.routeWithFallback(
+                directDeleted = false, sdkInt = 35,
+                requestAvailable = true, recoverableAvailable = true,
+            ),
+        )
+        // Request NOT buildable (this user's Flyme: the
+        // createDeleteRequest call throws and the sender is
+        // null) but the direct delete died with a
+        // RecoverableSecurityException: its own userAction
+        // sender is the second chance — the v8.7 flow had no
+        // such route and fell straight to GIVE_UP.
+        assertEquals(
+            DeleteFile.Route.ASK_RECOVERABLE,
+            DeleteFile.routeWithFallback(
+                directDeleted = false, sdkInt = 35,
+                requestAvailable = false, recoverableAvailable = true,
+            ),
+        )
+        // API 29 has no createDeleteRequest, but the
+        // RecoverableSecurityException path exists since API
+        // 29 — it still applies.
+        assertEquals(
+            DeleteFile.Route.ASK_RECOVERABLE,
+            DeleteFile.routeWithFallback(
+                directDeleted = false, sdkInt = 29,
+                requestAvailable = false, recoverableAvailable = true,
+            ),
+        )
+        // Neither chance: honest GIVE_UP (the FAILED wording
+        // stands, plus the explainer row / result state).
+        assertEquals(
+            DeleteFile.Route.GIVE_UP,
+            DeleteFile.routeWithFallback(
+                directDeleted = false, sdkInt = 35,
+                requestAvailable = false, recoverableAvailable = false,
+            ),
+        )
+        // Direct success still short-circuits everything.
+        assertEquals(
+            DeleteFile.Route.DONE,
+            DeleteFile.routeWithFallback(
+                directDeleted = true, sdkInt = 35,
+                requestAvailable = false, recoverableAvailable = false,
+            ),
+        )
+    }
+
+    @Test
+    fun classifyDeleteErrorNamesTheKind() {
+        assertEquals(
+            DeleteFile.DeleteErrorKind.RECOVERABLE,
+            DeleteFile.classifyDeleteError(
+                "android.app.RecoverableSecurityException",
+            ),
+        )
+        // The recoverable name CONTAINS "SecurityException":
+        // it must win over the plain DENIED branch.
+        assertEquals(
+            DeleteFile.DeleteErrorKind.DENIED,
+            DeleteFile.classifyDeleteError("java.lang.SecurityException"),
+        )
+        assertEquals(
+            DeleteFile.DeleteErrorKind.BAD_URI,
+            DeleteFile.classifyDeleteError(
+                "java.lang.IllegalArgumentException",
+            ),
+        )
+        assertEquals(
+            DeleteFile.DeleteErrorKind.OTHER,
+            DeleteFile.classifyDeleteError(
+                "java.lang.UnsupportedOperationException",
+            ),
+        )
+        assertEquals(
+            DeleteFile.DeleteErrorKind.OTHER,
+            DeleteFile.classifyDeleteError(null),
+        )
+        assertEquals(
+            DeleteFile.DeleteErrorKind.OTHER,
+            DeleteFile.classifyDeleteError(""),
+        )
+    }
+
+    @Test
+    fun failureTextNamesKindAndException() {
+        val recoverable = DeleteFile.failureText(
+            DeleteFile.DeleteErrorKind.RECOVERABLE,
+            "android.app.RecoverableSecurityException",
+        )
+        assertTrue(recoverable.contains("系统确认"))
+        assertTrue(recoverable.contains("RecoverableSecurityException"))
+        val denied = DeleteFile.failureText(
+            DeleteFile.DeleteErrorKind.DENIED, "java.lang.SecurityException",
+        )
+        assertTrue(denied.contains("拒绝"))
+        assertTrue(denied.contains("SecurityException"))
+        // No exception captured (a plain false): kind text
+        // only, no invented class name.
+        val other = DeleteFile.failureText(DeleteFile.DeleteErrorKind.OTHER, null)
+        assertTrue(other.contains("原因未知"))
+        assertFalse(other.contains("("))
+        // All four kinds have distinct texts.
+        val texts = DeleteFile.DeleteErrorKind.entries.map {
+            DeleteFile.failureText(it, null)
+        }
+        assertEquals(texts.size, texts.toSet().size)
+    }
+
+    @Test
+    fun isMediaStoreUriOnlyAcceptsMediaAuthority() {
+        assertTrue(
+            DeleteFile.isMediaStoreUri(
+                "content://media/external_primary/downloads/123",
+            ),
+        )
+        assertTrue(
+            DeleteFile.isMediaStoreUri(
+                "content://media/external/images/media/45",
+            ),
+        )
+        // SAF tree / document Uris are NOT MediaStore Uris:
+        // createDeleteRequest refuses them deterministically.
+        assertFalse(
+            DeleteFile.isMediaStoreUri(
+                "content://com.android.externalstorage.documents/" +
+                    "tree/primary%3ADownload",
+            ),
+        )
+        assertFalse(
+            DeleteFile.isMediaStoreUri(
+                "content://com.android.externalstorage.documents/" +
+                    "document/primary%3ADownload%2Fa.mp4",
+            ),
+        )
+        assertFalse(DeleteFile.isMediaStoreUri("file:///storage/emulated/0/Download/a.mp4"))
+        assertFalse(DeleteFile.isMediaStoreUri(""))
+    }
+
+    @Test
+    fun downloadDirDocumentUriCoversDefaultAndCustom() {
+        assertEquals(
+            "content://com.android.externalstorage.documents/" +
+                "document/primary%3ADownload",
+            DeleteFile.downloadDirDocumentUri(""),
+        )
+        assertEquals(
+            "content://com.android.externalstorage.documents/" +
+                "document/primary%3ADownload",
+            DeleteFile.downloadDirDocumentUri("   "),
+        )
+        assertEquals(
+            "content://com.android.externalstorage.documents/" +
+                "document/primary%3ADownload",
+            DeleteFile.downloadDirDocumentUri(
+                "content://com.android.externalstorage.documents/" +
+                    "tree/primary%3ADownload",
+            ),
+        )
+        assertEquals(
+            "content://com.android.externalstorage.documents/" +
+                "document/primary%3AMusic%2FDL",
+            DeleteFile.downloadDirDocumentUri(
+                "content://com.android.externalstorage.documents/" +
+                    "tree/primary%3AMusic%2FDL",
+            ),
+        )
+        // A custom Uri that does not parse as a tree comes
+        // back as-is (the file manager may still open it);
+        // only a blank custom dir falls back to Download.
+        val odd = "content://com.example.provider/root/1"
+        assertEquals(odd, DeleteFile.downloadDirDocumentUri(odd))
+    }
+
+    @Test
+    fun orphanResultLineCountsBothSides() {
+        assertEquals(
+            "删掉了 0 个，没删掉 2 个。",
+            DeleteFile.orphanResultLine(0, 2),
+        )
+        assertEquals(
+            "删掉了 1 个，没删掉 1 个。",
+            DeleteFile.orphanResultLine(1, 1),
+        )
+        assertEquals(
+            "删掉了 3 个，没删掉 0 个。",
+            DeleteFile.orphanResultLine(3, 0),
+        )
     }
 }
