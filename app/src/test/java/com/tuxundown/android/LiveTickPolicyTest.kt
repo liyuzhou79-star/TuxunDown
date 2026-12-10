@@ -4,7 +4,13 @@ import com.tuxundown.android.core.Checksum
 import com.tuxundown.android.core.LiveTickPolicy
 import com.tuxundown.android.core.TaskRecord
 import com.tuxundown.android.core.TaskStatus
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -92,5 +98,79 @@ class LiveTickPolicyTest {
         assertEquals(0, LiveTickPolicy.cardTick(task(TaskStatus.QUEUED), tick))
         assertEquals(0, LiveTickPolicy.cardTick(task(TaskStatus.FAILED), tick))
         assertEquals(0, LiveTickPolicy.cardTick(finishedDone(), tick))
+    }
+
+    // ---- v8.8.0 Step A: the parked loop's wake signal ----
+    //
+    // The regression: the v7.6 loop parked (suspended, no
+    // tick) while the grade was IDLE and its only wake was
+    // ON_START, so a download started from a parked loop
+    // left its card frozen for up to 30 s — the sampler was
+    // already publishing, only the recomposition was missing
+    // — and only a tab switch showed live numbers. The fix
+    // is the wake signal: every transition into a live grade
+    // pokes it, and the parked wait resumes at once.
+
+    @Test
+    fun gradeFlipsToFastWhenATaskStarts() {
+        // The policy half of the regression: a task going
+        // QUEUED -> RUNNING must flip the grade SLOW -> FAST,
+        // so a loop re-judging on a wake starts the 1 s beat
+        // immediately instead of waiting out the 30 s backstop.
+        val t = task(TaskStatus.QUEUED)
+        assertEquals(LiveTickPolicy.Grade.SLOW, LiveTickPolicy.grade(listOf(t)))
+        t.status = TaskStatus.RUNNING
+        assertEquals(LiveTickPolicy.Grade.FAST, LiveTickPolicy.grade(listOf(t)))
+    }
+
+    @Test
+    fun pokeWakesParkedWaiterImmediately() = runBlocking {
+        // A waiter parked in the IDLE suspend must resume on
+        // a poke, not at the 30 s backstop — this is what
+        // unfreezes a card whose task just went live.
+        val waiter = async { LiveTickPolicy.awaitWake() }
+        delay(100)
+        assertFalse(
+            "waiter must still be parked before the poke",
+            waiter.isCompleted,
+        )
+        LiveTickPolicy.poke()
+        withTimeoutOrNull(2_000) { waiter.await() }
+        assertTrue("poke must wake the parked waiter at once", waiter.isCompleted)
+    }
+
+    @Test
+    fun parkedWaiterStaysParkedWithoutPoke() = runBlocking {
+        // The other half: with no live transition and no poke,
+        // the parked wait must NOT wake on its own — the IDLE
+        // suspension (zero wakeups while static) still holds.
+        // Drain any wake an earlier test may have left buffered
+        // first, so this test measures only its own silence.
+        withTimeoutOrNull(50) { LiveTickPolicy.awaitWake() }
+        val waiter = async { LiveTickPolicy.awaitWake() }
+        delay(300)
+        assertFalse(
+            "no poke, no wake: the parked wait must stay suspended",
+            waiter.isCompleted,
+        )
+        waiter.cancel()
+    }
+
+    @Test
+    fun pokeIsConflatedToOneWake() = runBlocking {
+        // Two pokes back to back buffer a single wake: the next
+        // park consumes one immediate re-grade, and a second
+        // wait parks again instead of spinning on a stale wake.
+        withTimeoutOrNull(50) { LiveTickPolicy.awaitWake() }
+        LiveTickPolicy.poke()
+        LiveTickPolicy.poke()
+        withTimeoutOrNull(2_000) { LiveTickPolicy.awaitWake() }
+        val second = async { LiveTickPolicy.awaitWake() }
+        delay(300)
+        assertFalse(
+            "second wait must park: pokes conflate to one wake",
+            second.isCompleted,
+        )
+        second.cancel()
     }
 }

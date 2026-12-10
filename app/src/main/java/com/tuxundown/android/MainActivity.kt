@@ -572,30 +572,37 @@ fun DownApp() {
     // all — when nothing is active, instead of the old
     // unconditional 1 s in every foreground scene. (B-3) The
     // stopped wait is no longer a 5 s AtomicBoolean poll:
-    // the loop SUSPENDS on a conflated channel that ON_START
-    // alone sends to (the lifecycle-suspending wait pattern,
-    // via the coroutines channel already in the dependency
-    // set — no new dependency), so a stopped app's tick loop
-    // wakes zero times until the activity starts again. The
-    // boolean below is only READ after a delay / wake, never
-    // polled. In the IDLE grade the loop likewise suspends,
-    // bounded by a 30 s re-grade timeout (no tick is emitted
-    // on that path — it only re-judges the grade, so a task
-    // queued by a background path, e.g. a notification
-    // action, still picks its beat up within half a minute).
+    // the loop SUSPENDS on a conflated channel — the
+    // lifecycle-suspending wait pattern, via the coroutines
+    // channel already in the dependency set, no new
+    // dependency — so a stopped app's tick loop wakes zero
+    // times until the activity starts again. The boolean
+    // below is only READ after a delay / wake, never polled.
+    // In the IDLE grade the loop likewise suspends, bounded
+    // by a 30 s re-grade timeout (no tick is emitted on that
+    // path — it only re-judges the grade, so a task queued by
+    // a background path, e.g. a notification action, still
+    // picks its beat up within half a minute). v8.8.0 Step A:
+    // the channel is now LiveTickPolicy's wake signal and the
+    // task-start paths poke it too (see that file), so the
+    // 30 s bound is only a backstop, never the pickup path.
+    // v8.8.0 Step A: the parked wait below now wakes on
+    // LiveTickPolicy's single wake signal (see that file):
+    // ON_START pokes it here, and so do the enqueue funnel,
+    // the drain's START commit and the verifier — every
+    // transition into a live grade. Before this the loop's
+    // only sender was ON_START, so a download started while
+    // parked left its card frozen for up to 30 s (the sampler
+    // was already publishing; only the recomposition was
+    // missing) and only a tab switch showed live numbers.
     val tickGate = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
-    val tickStartSignal = remember {
-        kotlinx.coroutines.channels.Channel<Unit>(
-            kotlinx.coroutines.channels.Channel.CONFLATED,
-        )
-    }
     DisposableEffect(activity) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     tickGate.set(true)
                     tick++
-                    tickStartSignal.trySend(Unit)
+                    LiveTickPolicy.poke()
                 }
                 Lifecycle.Event.ON_STOP -> tickGate.set(false)
                 else -> {}
@@ -607,9 +614,9 @@ fun DownApp() {
     LaunchedEffect(Unit) {
         while (true) {
             if (!tickGate.get()) {
-                // Stopped: suspend until ON_START signals —
+                // Stopped: suspend until a wake signals —
                 // no polling, no tick, no recomposition.
-                tickStartSignal.receive()
+                LiveTickPolicy.awaitWake()
                 continue
             }
             val beatMs = LiveTickPolicy.delayMs(
@@ -617,9 +624,9 @@ fun DownApp() {
             )
             if (beatMs <= 0L) {
                 // IDLE grade: nothing can change per second —
-                // suspend (ON_START also lands here) and only
+                // suspend (a wake lands here too) and only
                 // re-judge the grade on the long timeout.
-                withTimeoutOrNull(30_000L) { tickStartSignal.receive() }
+                withTimeoutOrNull(30_000L) { LiveTickPolicy.awaitWake() }
             } else {
                 delay(beatMs)
                 if (tickGate.get()) tick++

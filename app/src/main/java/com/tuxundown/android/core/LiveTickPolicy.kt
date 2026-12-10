@@ -1,5 +1,7 @@
 package com.tuxundown.android.core
 
+import kotlinx.coroutines.channels.Channel
+
 /**
  * v7.6 (audit round 61, Step B-1/B-5): the UI live tick's
  * activity grade and per-card tick policy — pure decisions,
@@ -85,4 +87,43 @@ object LiveTickPolicy {
      *  every other card (see the class doc). */
     fun cardTick(task: TaskRecord, tick: Int): Int =
         if (isLiveCard(task)) tick else 0
+
+    // v8.8.0 Step A: the parked loop's wake signal — the
+    // missing half of the v7.6 grading.
+    //
+    // The v7.6 loop parks (suspends, no tick) while the grade
+    // is IDLE and re-judges it only on a 30 s timeout or an
+    // ON_START: nothing else could wake it. A download started
+    // while parked — the ordinary case (open the app, start
+    // the first download) — left its card frozen for up to
+    // 30 s even though the engine sampler was already
+    // publishing fresh bytes every second, and only a tab
+    // switch (a recomposition from the tab state) showed the
+    // live numbers. The sampler was never the problem; the
+    // loop simply never heard that a task had gone live.
+    //
+    // This channel is the loop's single wake source now: the
+    // lifecycle observer pokes it on ON_START, the enqueue
+    // funnel pokes it when a task (re-)queues, the drain pokes
+    // it the moment a task's START commits to RUNNING, and the
+    // verifier pokes it when a checksum run starts — every
+    // transition into a live grade, from any thread. The
+    // channel is CONFLATED (at most one pending wake): a poke
+    // while the loop is already beating just sits until the
+    // next park, where it is consumed by one immediate
+    // re-grade — no wakeup accumulation, no spin. A poke
+    // while the app is stopped wakes the stopped wait once;
+    // the loop re-checks its gate and waits again, and
+    // ON_START pokes again, so no wake is ever lost.
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+
+    /** Wake the tick loop's parked wait, from any thread. */
+    fun poke() {
+        wakeSignal.trySend(Unit)
+    }
+
+    /** Suspend until [poke] — the loop's only parked wait. */
+    suspend fun awaitWake() {
+        wakeSignal.receive()
+    }
 }

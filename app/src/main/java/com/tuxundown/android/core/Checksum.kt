@@ -311,6 +311,12 @@ object ChecksumVerifier {
         // v4.5: one verify per task at a time (see inFlight).
         if (!inFlight.add(task.id)) return ""
         task.checksumState = Checksum.STATE_VERIFYING
+        // v8.8.0 Step A: wake the UI tick loop — a verifying
+        // task is live (LiveTickPolicy), and a manual verify
+        // on a DONE card starts while the loop may be parked
+        // in IDLE; without the poke its 校验中…N% note would
+        // sit frozen for up to 30 s.
+        LiveTickPolicy.poke()
         task.checksumProgressPct = -1
         var cancelled = false
         try {

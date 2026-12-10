@@ -1345,6 +1345,15 @@ class DownloadService : Service() {
             // else means another flow took the task meanwhile and
             // this run steps aside, counted.
             if (!StateMachine.commit(task, StateEvent.START, "runOne")) return false
+            // v8.8.0 Step A: wake the UI tick loop the moment
+            // this task goes live — the loop parks while the
+            // grade is IDLE (LiveTickPolicy), and without this
+            // poke a download started from a parked loop left
+            // its card frozen for up to 30 s (the sampler was
+            // already publishing; only the recomposition was
+            // missing). One conflated unit; a loop already
+            // beating just re-grades on its next park.
+            LiveTickPolicy.poke()
             // v2.8: the real run supersedes any pre-check warning —
             // the engine's own probe is about to give the true
             // answer, so the stale flag must not outlive the start.

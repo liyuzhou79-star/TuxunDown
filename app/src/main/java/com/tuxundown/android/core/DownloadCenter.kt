@@ -1989,6 +1989,14 @@ object DownloadCenter {
         // LinkPrecheck.awaitInterval). A no-op notify when the
         // service (and its loop) is not running.
         LinkPrecheck.noteQueueChanged()
+        // v8.8.0 Step A: same hook, same reason, for the UI
+        // tick loop (LiveTickPolicy): a (re-)queued task moves
+        // the grade off IDLE, so the parked loop must re-judge
+        // now instead of at its 30 s backstop — otherwise the
+        // card keeps showing the old state until the user
+        // switches tabs. Placed here, before the wifi-only
+        // branch, so both enqueue exits benefit.
+        LiveTickPolicy.poke()
         // v1.4: pressing 继续 on a paused task while on mobile data,
         // when the traffic guard would block it, IS the user's
         // explicit confirmation for this one task.
