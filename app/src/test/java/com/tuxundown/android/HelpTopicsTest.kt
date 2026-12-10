@@ -14,8 +14,8 @@ import org.junit.Test
 class HelpTopicsTest {
 
     @Test
-    fun has43Topics() {
-        assertEquals(43, HelpTopics.topics.size)
+    fun has44Topics() {
+        assertEquals(44, HelpTopics.topics.size)
     }
 
     @Test
@@ -50,6 +50,7 @@ class HelpTopicsTest {
             "连接为什么是「渐进放行」？诊断页的「资源」和「连接放行形态」是什么？",
             "嗅探：登录过的页面怎么抓、一次能下多少个？",
             "删掉一条任务记录后，通知和小部件会马上跟着变吗？",
+            "导入备份后，统计和学习数据还在吗？",
             "有哪些已知的限制？",
         )
         for (title in expected) {
