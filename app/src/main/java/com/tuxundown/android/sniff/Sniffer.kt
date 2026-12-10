@@ -220,6 +220,12 @@ object SniffParser {
     )
     private val REFRESH_URL = Regex("""url\s*=\s*([^"'>\s]+)""", RegexOption.IGNORE_CASE)
     private val PLAIN_URL = Regex("""https?://[^\s"'<>\\)\]}]+""")
+    // v8.9.0 audit round 73 (item 1): the HTML entity for "&"
+    // inside attribute values (see resolve()).
+    private val AMP_ENTITY = Regex("&amp;", RegexOption.IGNORE_CASE)
+    // v8.9.0 audit round 73 (item 2): anchor-text stripping
+    // used to compile this pattern once per anchor — hoisted.
+    private val TAG_STRIP = Regex("<[^>]+>")
 
     fun kindOf(url: String): String? {
         val clean = url.substringBefore('?').substringBefore('#')
@@ -232,7 +238,21 @@ object SniffParser {
         if (r.isBlank() || r.startsWith("#") || r.startsWith("javascript:", true) ||
             r.startsWith("data:", true) || r.startsWith("mailto:", true)
         ) return null
-        val resolved = runCatching { URL(URL(base), r).toString() }.getOrNull()
+        // v8.9.0 audit round 73 (item 1): HTML attribute
+        // values carry a query separator as the entity &amp;
+        // — every real page writes
+        // href="…?file=app.apk&amp;token=xyz" — and the raw
+        // string used to reach the list (and the engine)
+        // verbatim, so the server saw a parameter literally
+        // named "amp;token" and a signed link failed. Decode
+        // the entity before the URL is built; a literal
+        // "&amp;" never belongs in a real URL (a server that
+        // means those five characters percent-encodes them).
+        // Only &amp; is decoded: it is the form serializers
+        // emit; &#38; / &#x26; spellings are vanishingly rare
+        // in hrefs and stay untouched rather than guessed at.
+        val decoded = AMP_ENTITY.replace(r, "&")
+        val resolved = runCatching { URL(URL(base), decoded).toString() }.getOrNull()
             ?: return null
         // v5.7 audit round 42 (item 2): the scheme gate lives HERE,
         // at extraction, not downstream by accident. Only schemes
@@ -409,7 +429,7 @@ object SniffParser {
             for (m in ANCHOR.findAll(html)) {
                 if (!budgetLeft()) break
                 val resolved = resolve(baseUrl, m.groupValues[1]) ?: continue
-                val text = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
+                val text = m.groupValues[2].replace(TAG_STRIP, "").trim()
                 add(resolved, kindOf(resolved), isEntryLink(resolved, text))
             }
         }
@@ -428,6 +448,15 @@ object SniffParser {
             for (m in SRCSET.findAll(html)) {
                 if (!budgetLeft()) break
                 for (candidate in srcsetUrls(m.groupValues[1])) {
+                    // v8.9.0 audit round 73 (item 2): the
+                    // candidate loop used to run free — ONE
+                    // srcset attribute with tens of thousands
+                    // of candidates blew straight past both
+                    // budgets (50_001 resources out of a
+                    // maxMatches = 10 run, truncated = false).
+                    // Every candidate spends one raw match, so
+                    // the 3 s deadline is consulted here too.
+                    if (!budgetLeft()) break
                     val resolved = resolve(baseUrl, candidate) ?: continue
                     add(resolved, kindOf(resolved), false)
                 }
@@ -618,10 +647,22 @@ class Sniffer(private val userAgent: String = DownloadEngine.DEFAULT_UA) {
             val parsed = SniffParser.extractWithBudget(f.body, f.url)
             val resources = parsed.resources
             if (resources.isEmpty()) {
-                return SniffResult.Failure(
-                    "页面打开了，但里面没找到可下载的资源（可能是脚本动态加载的页面）。" +
-                        "可以试试内置浏览器打开，手动点到下载那一步。"
-                )
+                // v8.9.0 audit round 73 (item 2): a budget-cut
+                // parse that found nothing is NOT "the page has
+                // no resources" — the parse never finished. Say
+                // which it was instead of blaming dynamic JS.
+                return if (parsed.truncated) {
+                    SniffResult.Failure(
+                        "这个页面太大太复杂，没能在限定时间内读完，" +
+                            "读到的部分里没有可下载的资源。可以试试内置浏览器打开，" +
+                            "手动点到下载那一步。"
+                    )
+                } else {
+                    SniffResult.Failure(
+                        "页面打开了，但里面没找到可下载的资源（可能是脚本动态加载的页面）。" +
+                            "可以试试内置浏览器打开，手动点到下载那一步。"
+                    )
+                }
             }
             val entries = resources.filter { it.looksLikeDownloadEntry }
             val single = when {

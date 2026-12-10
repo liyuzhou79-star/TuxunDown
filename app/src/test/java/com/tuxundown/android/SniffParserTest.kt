@@ -329,6 +329,45 @@ class SniffParserTest {
     }
 
     @Test
+    fun ampEntityInHrefIsDecodedBeforeResolve() {
+        // v8.9.0 audit 73 (item 1): real pages write the query
+        // separator as &amp; — href="…?file=app.apk&amp;token=x".
+        // The raw string used to reach the list verbatim, so the
+        // server saw a parameter literally named "amp;token"
+        // and a signed link failed. Anchors and meta content
+        // both ride resolve(), so both are decoded.
+        val page = """
+            <a href="https://cdn.example.com/dl?file=app.apk&amp;token=xyz123">点击下载</a>
+            <meta property="og:video" content="https://cdn.example.com/v/clip.mp4?sig=aa&amp;exp=99">
+        """.trimIndent()
+        val res = SniffParser.extract(page, "https://example.com/")
+        assertTrue(res.none { it.url.contains("&amp;") })
+        val apk = res.firstOrNull { it.url.contains("app.apk") }
+        assertTrue(apk != null)
+        assertEquals("https://cdn.example.com/dl?file=app.apk&token=xyz123", apk!!.url)
+        assertTrue(apk.looksLikeDownloadEntry)
+        assertTrue(
+            res.any { it.url == "https://cdn.example.com/v/clip.mp4?sig=aa&exp=99" }
+        )
+    }
+
+    @Test
+    fun srcsetCandidatesRespectMatchBudget() {
+        // v8.9.0 audit 73 (item 2): ONE srcset attribute with
+        // 500 candidates and a budget of 10 raw matches used to
+        // return all 501 resources with truncated = false —
+        // the inner candidate loop never spent a match. Now
+        // every candidate spends one, so the run stops at the
+        // cap and says so.
+        val candidates = (1..500).joinToString(", ") { "/pics/p$it.jpg 480w" }
+        val page = """<img src="/pics/small.jpg" srcset="$candidates">"""
+        val out = SniffParser.extractWithBudget(page, "https://example.com/", maxMatches = 10)
+        assertTrue(out.truncated)
+        assertTrue(out.resources.size <= 11)
+        assertTrue(out.resources.any { it.url.endsWith("small.jpg") })
+    }
+
+    @Test
     fun undownloadableSchemesNeverEnterTheList() {
         // v5.7 audit 42 (item 2): file:// DID resolve before the
         // scheme gate and landed in the downloadable list, only
