@@ -27,6 +27,11 @@ object CollapseSections {
     const val TASK_CONN_DETAIL = "taskConnDetail"
     const val TASK_SERVER_PROFILE = "taskServerProfile"
     const val TASK_CONN_BUDGET = "taskConnBudget"
+    // v9.3.0 Step C (design card §3): the detail card's
+    // "更多操作" capsule — conn detail + server profile +
+    // conn budget + speed cap + priority + retry count +
+    // best-connections row + the seven action buttons.
+    const val TASK_DETAIL_TOOLS = "taskDetailTools"
 
     // ---- statistics page ----
     const val STATS_HOST_MEMORY = "statsHostMemory"
@@ -48,6 +53,7 @@ object CollapseSections {
     val ALL: List<String> = listOf(
         TASK_SPEED_CHART, TASK_FULL_CHART, TASK_CHUNK_MAP,
         TASK_CONN_DETAIL, TASK_SERVER_PROFILE, TASK_CONN_BUDGET,
+        TASK_DETAIL_TOOLS,
         STATS_HOST_MEMORY, STATS_WEEK, STATS_TOP_HOSTS, STATS_FASTEST,
         DIAG_HEALTH, DIAG_MEMORY, DIAG_SECURITY, DIAG_STORAGE,
         DIAG_STATUS, DIAG_POWER, DIAG_RESOURCE, DIAG_SELF_CHECK,
@@ -86,42 +92,44 @@ object CollapseSummaries {
     }
 
     /**
-     * Server-profile summary: the resume story first
-     * （支持 / 不支持）, then the peak connection count — the
-     * two facts the user named in the example
-     * （「断点续传：支持 · 峰值连接 64」). Rows whose input is
-     * missing are absent by ServerProfile's own rule, so a
-     * missing resume row simply drops out of the summary.
-     * When neither is present, the first row, shortened —
-     * never a bare title. Null when there are no rows at all
-     * (the caller does not render the section then).
+     * v9.3.0 Step C (design card §3 删旁白): the server-profile
+     * summary is just the peak — "峰值连接 85". The resume state
+     * is no longer read out here; it still sits in the profile's
+     * own rows, nothing is lost. No peak row → the first row,
+     * shortened (the old fallback); no rows at all → null.
      */
     fun profileSummary(rows: List<ServerProfile.Row>): String? {
         if (rows.isEmpty()) return null
-        val parts = mutableListOf<String>()
-        rows.firstOrNull { it.label == "断点续传：" }?.let { row ->
-            val short = when {
-                row.value.startsWith("支持") -> "支持"
-                row.value.contains("没有可用的 Range") -> "不支持"
-                else -> ellipsize(row.value, 12)
-            }
-            parts.add("断点续传：$short")
-        }
         rows.firstOrNull { it.label == "实际峰值连接：" }?.let { row ->
             // The value is "N 条" — keep the number only.
             val n = row.value.trim().removeSuffix("条").trim()
-            if (n.isNotEmpty()) parts.add("峰值连接 $n")
+            if (n.isNotEmpty()) return "峰值连接 $n"
         }
-        if (parts.isNotEmpty()) return parts.joinToString(" · ")
         val first = rows.first()
         return ellipsize("${first.label}${first.value}", 32)
     }
 
-    /** "N 条连接 · 合计 X/秒 · 每秒刷新" — the speeds add up, nothing else. */
+    /**
+     * v9.3.0 Step C (design card §3 删旁白): "N 条 · X/秒" —
+     * the "连接" word and the "· 每秒刷新" tail are gone; the
+     * count and the summed speed are the whole summary.
+     */
     fun connDetailSummary(connInfos: List<ConnInfo>): String {
         if (connInfos.isEmpty()) return ""
         val total = connInfos.sumOf { it.speedBps.coerceAtLeast(0) }
-        return "${connInfos.size} 条连接 · 合计 ${Format.speed(total)} · 每秒刷新"
+        return "${connInfos.size} 条 · ${Format.speed(total)}"
+    }
+
+    /**
+     * v9.3.0 Step C (design card §3): the "更多操作" capsule's
+     * one-line summary — short by design. Default names the five
+     * things inside; a set checksum hash replaces the first
+     * segment with "已设校验哈希".
+     */
+    fun moreActionsSummary(hasHash: Boolean): String {
+        val parts = mutableListOf("连接", "服务器", "限速", "优先级", "操作")
+        if (hasHash) parts[0] = "已设校验哈希"
+        return parts.joinToString("、")
     }
 
     /** Chunk-map summary; the count row stays visible above it. */

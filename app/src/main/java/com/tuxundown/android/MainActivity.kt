@@ -112,8 +112,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.tuxundown.android.core.A11yContrast
 import com.tuxundown.android.core.AbnormalFilter
+import com.tuxundown.android.core.AddDialogCapsule
 import com.tuxundown.android.core.Backup
 import com.tuxundown.android.core.BatchRename
+import com.tuxundown.android.core.BestConnNote
 import com.tuxundown.android.core.ChargeGuard
 import com.tuxundown.android.core.BulkControl
 import com.tuxundown.android.core.CardFields
@@ -126,6 +128,7 @@ import com.tuxundown.android.core.ChunkPlanner
 import com.tuxundown.android.core.CollapseSections
 import com.tuxundown.android.core.CollapseSummaries
 import com.tuxundown.android.core.ConnCompare
+import com.tuxundown.android.core.ConnectionBudgetLine
 import com.tuxundown.android.core.CrashGuard
 import com.tuxundown.android.core.CreateDedup
 import com.tuxundown.android.core.Errors
@@ -165,6 +168,7 @@ import com.tuxundown.android.core.ThunderLink
 import com.tuxundown.android.core.ProxySettings
 import com.tuxundown.android.core.PublicStorage
 import com.tuxundown.android.core.Reconcile
+import com.tuxundown.android.core.RealPath
 import com.tuxundown.android.core.ScheduleTime
 import com.tuxundown.android.core.ShortLinkExpander
 import com.tuxundown.android.core.SniffHistory
@@ -1433,8 +1437,14 @@ fun DownApp() {
      * created immediately; web pages are routed/sniffed one by one in
      * the background — a page that resolves to a single file becomes a
      * task, a page with many resources is counted as skipped.
+     *
+     * v9.3.0 Step C (design card §1): [keepDialog] is the
+     * single-line URL field's paste path — the first line stays in
+     * the field and the dialog stays open, so only the rest of the
+     * lines come here; [totalLines] is the whole paste (first line
+     * included) for that toast.
      */
-    fun startBatch(raw: String) {
+    fun startBatch(raw: String, keepDialog: Boolean = false, totalLines: Int = 0) {
         // v2.5: a thunder:// line decodes to its real address
         // first; an undecodable one is counted and named in the
         // final toast, never silently dropped.
@@ -1473,8 +1483,13 @@ fun DownApp() {
             pendingScheduleAt = 0L
             pendingScheduleHm = null
         }
-        showAdd = false
-        urlText = ""
+        // v9.3.0 Step C: a multi-line paste out of the single-line
+        // URL field keeps the dialog open with the first line still
+        // in the field — only a real batch entry closes it.
+        if (!keepDialog) {
+            showAdd = false
+            urlText = ""
+        }
         Toast.makeText(
             context,
             "正在批量处理 ${batchLines.size} 个链接…" +
@@ -1532,10 +1547,15 @@ fun DownApp() {
             activity.runOnUiThread {
                 Toast.makeText(
                     context,
-                    "批量完成：新建 $created 个任务" +
-                        (if (dupSkipped > 0) "，跳过了 $dupSkipped 个重复" else "") +
-                        (if (skipped > 0) "，跳过 $skipped 个（网页资源需单独选）" else "") +
-                        (if (thunderFailed > 0) "，$thunderFailed 个迅雷链接解不开" else ""),
+                    if (keepDialog) {
+                        AddDialogCapsule.pasteBatchToast(
+                            totalLines, dupSkipped, skipped, thunderFailed,
+                        )
+                    } else {
+                        AddDialogCapsule.batchDoneToast(
+                            created, dupSkipped, skipped, thunderFailed,
+                        )
+                    },
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -1580,7 +1600,10 @@ fun DownApp() {
             startBatch(u)
             return
         }
-        val mirrors = mirrorsText.lines()
+        // v9.3.0 Step C: the mirrors box is single-line now, so its
+        // entries can arrive separated by newlines or by spaces —
+        // split on any whitespace run (see AddDialogCapsule).
+        val mirrors = AddDialogCapsule.splitMirrors(mirrorsText)
         // v1.7: FTP links are always direct file tasks — no HTTP
         // probe, no sniffing; the engine's FTP path handles them.
         if (FtpClient.isFtpUrl(u)) {
@@ -3107,25 +3130,135 @@ fun DownApp() {
                 // pushed the 开始 button off-screen. Scrolls now,
                 // like the three editor dialogs fixed in v2.9.
                 Column(Modifier.verticalScroll(rememberScrollState())) {
+                    // v9.3.0 Step C (design card §1): the capsule
+                    // is dialog-local — every open starts folded,
+                    // so the link field + 开始 button stay on the
+                    // first screen.
+                    var moreExpanded by remember { mutableStateOf(false) }
                     OutlinedTextField(
                         value = urlText,
-                        onValueChange = { urlText = it },
-                        label = { Text("文件直链或网页链接，粘进来就行") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = nameText,
-                        onValueChange = { nameText = it },
-                        label = { Text("保存文件名（可不填，留空自动识别）") },
+                        onValueChange = { v ->
+                            // v9.3.0 Step C: the field is
+                            // single-line now, but a multi-line
+                            // paste must still batch-create (design
+                            // card §1 conflict point) — the first
+                            // line stays in the field, the rest go
+                            // down the existing batch path with the
+                            // dialog left open.
+                            val split = AddDialogCapsule.splitPaste(v)
+                            if (split != null) {
+                                urlText = split.first
+                                startBatch(
+                                    split.rest.joinToString("\n"),
+                                    keepDialog = true,
+                                    totalLines = split.rest.size + 1,
+                                )
+                            } else {
+                                urlText = v.filter { it != '\n' && it != '\r' }
+                            }
+                        },
+                        label = { Text("文件直链或网页链接") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = mirrorsText,
-                        onValueChange = { mirrorsText = it },
-                        label = { Text("镜像地址（可不填，一行一个，必须是同一个文件）") },
-                        modifier = Modifier.fillMaxWidth(),
+                    Spacer(Modifier.height(8.dp))
+                    // v9.3.0 Step C: filename + mirrors + the whole
+                    // schedule section live in ONE "更多选项" capsule.
+                    CollapseHeaderRow(
+                        title = "更多选项",
+                        summary = AddDialogCapsule.summary(
+                            nameText, mirrorsText,
+                            scheduleMode, scheduleMin, dailyTimeText,
+                        ),
+                        expanded = moreExpanded,
+                        onToggle = { moreExpanded = !moreExpanded },
                     )
+                    AnimatedVisibility(
+                        visible = moreExpanded,
+                        enter = expandVertically(
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        ) + fadeIn(animationSpec = tween(300)),
+                        exit = shrinkVertically(
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        ) + fadeOut(animationSpec = tween(200)),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = nameText,
+                                onValueChange = { nameText = it },
+                                label = { Text("保存文件名（可不填）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "留空自动识别",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = mirrorsText,
+                                onValueChange = { mirrorsText = it },
+                                label = { Text("镜像地址（可不填）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "一行一个，必须是同一个文件",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "预约开始：",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            // v1.8: one-shot (existing) or daily recurrence.
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (scheduleMode == 0) {
+                                    Button(onClick = { }) { Text("一次性") }
+                                } else {
+                                    OutlinedButton(onClick = { scheduleMode = 0 }) { Text("一次性") }
+                                }
+                                if (scheduleMode == 1) {
+                                    Button(onClick = { }) { Text("每天定时") }
+                                } else {
+                                    OutlinedButton(onClick = { scheduleMode = 1 }) { Text("每天定时") }
+                                }
+                            }
+                            if (scheduleMode == 0) {
+                                Row(
+                                    Modifier.padding(top = 6.dp)
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    val opts = listOf(0 to "立即", 30 to "30分钟后", 60 to "1小时后", 180 to "3小时后")
+                                    for ((m, label) in opts) {
+                                        if (m == scheduleMin) {
+                                            Button(onClick = { }) { Text(label) }
+                                        } else {
+                                            OutlinedButton(onClick = { scheduleMin = m }) { Text(label) }
+                                        }
+                                    }
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = dailyTimeText,
+                                    onValueChange = { dailyTimeText = it },
+                                    label = { Text("每天几点开始（如 23:30）") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                )
+                                Text(
+                                    "到点自动下载；下完（或失败）后自动排到第二天同一时间，" +
+                                        "每次都是重新下载一份新文件。暂停后不会自动恢复，要继续在卡片上点继续。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     // v6.3: short-link expansion opt-in. Default
                     // OFF: unchecked means zero behaviour change
                     // and zero extra network. Checked: the main
@@ -3147,55 +3280,6 @@ fun DownApp() {
                         Text(
                             "展开短链接（先跟随跳转拿到最终地址，再按最终地址建任务）",
                             style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "预约开始：",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // v1.8: one-shot (existing) or daily recurrence.
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (scheduleMode == 0) {
-                            Button(onClick = { }) { Text("一次性") }
-                        } else {
-                            OutlinedButton(onClick = { scheduleMode = 0 }) { Text("一次性") }
-                        }
-                        if (scheduleMode == 1) {
-                            Button(onClick = { }) { Text("每天定时") }
-                        } else {
-                            OutlinedButton(onClick = { scheduleMode = 1 }) { Text("每天定时") }
-                        }
-                    }
-                    if (scheduleMode == 0) {
-                        Row(
-                            Modifier.padding(top = 6.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            val opts = listOf(0 to "立即", 30 to "30分钟后", 60 to "1小时后", 180 to "3小时后")
-                            for ((m, label) in opts) {
-                                if (m == scheduleMin) {
-                                    Button(onClick = { }) { Text(label) }
-                                } else {
-                                    OutlinedButton(onClick = { scheduleMin = m }) { Text(label) }
-                                }
-                            }
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = dailyTimeText,
-                            onValueChange = { dailyTimeText = it },
-                            label = { Text("每天几点开始（如 23:30）") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        )
-                        Text(
-                            "到点自动下载；下完（或失败）后自动排到第二天同一时间，" +
-                                "每次都是重新下载一份新文件。暂停后不会自动恢复，要继续在卡片上点继续。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Text(
@@ -9844,7 +9928,10 @@ fun CheckGlyph(color: Color, modifier: Modifier = Modifier) {
 }
 
 @androidx.compose.runtime.Composable
-fun InfoRow(label: String, value: String) {
+// v9.3.0 Step C (design card §4): [maxLines] caps a long value
+// (the real-path row: at most 3 lines, middle-ellipsized by the
+// caller); unlimited by default, every other row unchanged.
+fun InfoRow(label: String, value: String, maxLines: Int = Int.MAX_VALUE) {
     Row(Modifier.fillMaxWidth()) {
         // v2.0 font-scale fix: the label used to have a FIXED
         // 20.dp height — at the system maximum font scale
@@ -9857,7 +9944,13 @@ fun InfoRow(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.width(88.dp),
         )
-        Text(value, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -10289,6 +10382,33 @@ fun TaskCard(
                     task.status == TaskStatus.RUNNING,
             )
 
+            // v9.3.0 Step C (design card §3 RED LINE): the DONE
+            // six-row table lives HERE — under the progress bar,
+            // outside the "详细信息" branch — so it shows folded
+            // and expanded alike. Row order and conditions are
+            // unchanged (§3); only the location moved.
+            if (task.status == TaskStatus.DONE) {
+                Spacer(Modifier.height(6.dp))
+                InfoRow("大小：", Format.size(task.totalSize))
+                if (task.avgBps > 0 && DownloadCenter.cardFieldShown(CardFields.AVG_SPEED)) InfoRow("平均速度：", Format.speed(task.avgBps))
+                if (task.peakBps > 0) InfoRow("峰值速度：", Format.speed(task.peakBps))
+                if (task.elapsedMs > 0) InfoRow("总用时：", Format.duration(task.elapsedMs))
+                if (task.savedName.isNotBlank()) {
+                    // v9.3.0 Step C (design card §4): the real
+                    // path, not the generic folder label; a ghost
+                    // keeps its last known path plus the suffix.
+                    val realPath = RealPath.middleEllipsis(
+                        PublicStorage.realLocationPath(context, task),
+                    )
+                    InfoRow(
+                        "保存位置：",
+                        realPath + if (isGhost) "（文件已不在）" else "",
+                        maxLines = 3,
+                    )
+                    InfoRow("文件名：", task.savedName)
+                }
+            }
+
             if (!expanded) {
                 // ---- collapsed ("较少详细信息"): one status line ----
                 Spacer(Modifier.height(6.dp))
@@ -10454,16 +10574,10 @@ fun TaskCard(
                         if (task.avgBps > 0 && DownloadCenter.cardFieldShown(CardFields.AVG_SPEED)) InfoRow("平均速度：", Format.speed(task.avgBps))
                         if (task.peakBps > 0) InfoRow("峰值速度：", Format.speed(task.peakBps))
                     }
-                    TaskStatus.DONE -> {
-                        InfoRow("大小：", Format.size(task.totalSize))
-                        if (task.avgBps > 0 && DownloadCenter.cardFieldShown(CardFields.AVG_SPEED)) InfoRow("平均速度：", Format.speed(task.avgBps))
-                        if (task.peakBps > 0) InfoRow("峰值速度：", Format.speed(task.peakBps))
-                        if (task.elapsedMs > 0) InfoRow("总用时：", Format.duration(task.elapsedMs))
-                        if (task.savedName.isNotBlank()) {
-                            InfoRow("保存位置：", PublicStorage.locationLabel(LocalContext.current))
-                            InfoRow("文件名：", task.savedName)
-                        }
-                    }
+                    // v9.3.0 Step C: the DONE table moved above
+                    // the fold (under the progress bar) — see the
+                    // RED LINE block there; nothing renders here.
+                    TaskStatus.DONE -> Unit
                     TaskStatus.FAILED -> {
                         if (task.error.isNotBlank()) {
                             Text(
@@ -10668,164 +10782,18 @@ fun TaskCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                // v3.5: per-connection detail — the engine
-                // sampler's snapshot, republished every second
-                // on the sampler's existing tick (no new
-                // polling; the home list's 1 s refresh while
-                // running is what repaints these rows). Only
-                // while RUNNING: the snapshot is cleared when
-                // the run ends, so a paused or finished task
-                // shows nothing here instead of stale rows.
-                // HLS downloads segments on parallel
-                // connections the record does not track
-                // individually, so HLS tasks honestly show no
-                // rows (their map above is the progress view).
-                // v8.8.0 Step C: collapsed by default (the
-                // summary carries the live count + total
-                // speed); the v3.9 cap-held note folds into
-                // this same block — it is the same connection
-                // story, and it can appear while connInfos is
-                // momentarily empty, so the block renders
-                // when either is present.
-                if (task.status == TaskStatus.RUNNING &&
-                    (task.connInfos.isNotEmpty() || task.connCapHeld)
-                ) {
-                    Spacer(Modifier.height(6.dp))
-                    CollapsibleSection(
-                        key = CollapseSections.TASK_CONN_DETAIL,
-                        title = "连接明细",
-                        summary = if (task.connInfos.isNotEmpty()) {
-                            CollapseSummaries.connDetailSummary(task.connInfos)
-                        } else {
-                            "全局连接上限在分摊"
-                        },
-                    ) {
-                        task.connInfos.forEachIndexed { i, ci ->
-                            InfoRow(
-                                if (ci.chunkIndex >= 0) {
-                                    "连接 ${i + 1}（分片 ${ci.chunkIndex + 1}）："
-                                } else {
-                                    "连接 ${i + 1}（整条流）："
-                                },
-                                "${Format.speed(ci.speedBps)} · 已下 " +
-                                    "${Format.size(ci.downloaded)} / ${Format.size(ci.total)}",
-                            )
-                        }
-                        // v3.9: the global connection cap is
-                        // holding this task below the count it
-                        // would open on its own (see
-                        // ConnectionBudget) — say so here, with
-                        // the live numbers, where the effect is
-                        // visible. connCapHeld is only ever set
-                        // by the segmented engine; task.threads
-                        // is the count it is aiming for.
-                        if (task.connCapHeld) {
-                            if (task.connInfos.isNotEmpty()) {
-                                Spacer(Modifier.height(6.dp))
-                            }
-                            Text(
-                                "全局连接上限在分摊：所有任务合计最多 " +
-                                    "${DownloadCenter.globalConnectionCap} 条连接，这个任务想要 " +
-                                    "${task.threads} 条、现在 ${task.connInfos.size} 条在跑。" +
-                                    "其他任务下完会自动补上；也可以到设置 → 下载把上限调高。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
+                // v9.3.0 Step C (design card §3): the connection
+                // detail lives in the "更多操作" capsule now (see
+                // below) — moved, not deleted.
                 if (task.sources.isNotEmpty()) {
                     InfoRow("下载源：", "${1 + task.sources.size} 个地址（含镜像）")
                 }
-                // v4.6: server profile (see ServerProfile) — a
-                // pure aggregation over records the app already
-                // keeps; rows with no data are absent by
-                // construction, and the whole section is one
-                // CardFields switch. The cap is looked up for
-                // the host of task.url only, and contribution
-                // rows name hosts, never full mirror URLs (the
-                // TaskDiagnostics redaction discipline).
-                if (DownloadCenter.cardFieldShown(CardFields.SERVER_PROFILE)) {
-                    // v5.1 audit round 36: the profile is an
-                    // aggregation (per-source grouping + sort, a
-                    // host-table lookup) and this card recomposes
-                    // every second while visible — memoize it on
-                    // exactly the record fields it reads, plus
-                    // DownloadCenter.hostMemoryVersion for the
-                    // host cap. The sourceBytes fingerprint is
-                    // cheap arithmetic over <= MAX_SOURCES
-                    // entries (no URL parsing, no grouping), so
-                    // the expensive work runs only when an input
-                    // actually changed.
-                    val sourceBytesFingerprint = synchronized(task.sourceBytes) {
-                        task.sourceBytes.entries.fold(0L) { acc, (k, v) ->
-                            acc + k.hashCode() + v
-                        }
-                    }
-                    val profileRows = remember(
-                        task.id, task.peakBps, task.peakConns,
-                        task.totalSize, task.etag, task.lastModified,
-                        task.singleThreadOnly, task.startedAt, task.isHls,
-                        task.sources.size, sourceBytesFingerprint,
-                        task.tailRaceCount, task.duplicateBytes,
-                        task.tailRaceLoserRemainingBytes,
-                        DownloadCenter.hostMemoryVersion,
-                    ) {
-                        com.tuxundown.android.core.ServerProfile.rows(
-                            task, DownloadCenter.hostThreadsCap(task.url),
-                        )
-                    }
-                    if (profileRows.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        // v8.8.0 Step C: the profile is a data
-                        // block — collapsed by default. The
-                        // summary picks the resume story + peak
-                        // connections (see CollapseSummaries
-                        // .profileSummary); the heading's "没数
-                        // 据的就不显示" note stays true because
-                        // the whole block only renders when rows
-                        // exist.
-                        CollapsibleSection(
-                            key = CollapseSections.TASK_SERVER_PROFILE,
-                            title = "服务器画像",
-                            summary = CollapseSummaries.profileSummary(
-                                profileRows,
-                            ) ?: "共 ${profileRows.size} 行",
-                        ) {
-                            Text(
-                                "都是实际下载里记下来的，没数据的就不显示。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            for (row in profileRows) {
-                                InfoRow(row.label, row.value)
-                            }
-                        }
-                    }
-                }
-                // v5.9: connection budget row — right under the
-                // server profile, this task's CURRENT granted
-                // connection count and the one clamp the code
-                // can prove is binding (see ConnectionBudgetLine).
-                // RUNNING only: connectionBudgetLineFor returns
-                // null in every other state, so a queued / paused
-                // / finished task shows no fake figure. The card
-                // already recomposes on the 1 s liveTick, and the
-                // allowance is recomputed live inside — no new
-                // polling here.
-                // v8.8.0 Step C: collapsed by default like the
-                // other connection data — the summary IS the
-                // budget line itself (shortened when long).
-                DownloadCenter.connectionBudgetLineFor(task)?.let { line ->
-                    Spacer(Modifier.height(6.dp))
-                    CollapsibleSection(
-                        key = CollapseSections.TASK_CONN_BUDGET,
-                        title = "连接预算",
-                        summary = CollapseSummaries.ellipsize(line, 48),
-                    ) {
-                        InfoRow("连接预算：", line)
-                    }
-                }
+                // v9.3.0 Step C (design card §3): the server
+                // profile lives in the "更多操作" capsule now (see
+                // below) — moved, not deleted.
+                // v9.3.0 Step C (design card §3): the connection
+                // budget lives in the "更多操作" capsule now (see
+                // below) — moved, not deleted.
                 // v1.9: proxy marker — while a proxy is active,
                 // this task's connections ride it (FTP excepted:
                 // the hand-written client cannot use one, and the
@@ -10836,47 +10804,11 @@ fun TaskCard(
                 ) {
                     InfoRow("下载代理：", "${proxyNow.typeLabel()} ${proxyNow.label()}")
                 }
-                // v2.1: per-task speed cap. It composes with the
-                // global budget — the smaller limit wins (RateCap)
-                // — and the engine's limiter reads the record live,
-                // so changing it mid-download applies at once.
-                if (task.status != TaskStatus.DONE) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "单任务限速（和全局限速同时设了时，取更小的那个）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ChipRow(
-                        options = listOf(
-                            0 to "不限", 512 to "512KB", 1024 to "1MB",
-                            3072 to "3MB", 5120 to "5MB",
-                        ),
-                        selected = task.taskLimitKBps,
-                        onPick = onTaskLimit,
-                    )
-                }
-                // v3.1: three-tier priority. One switch, two
-                // effects, both stated on the label: the queue
-                // starts higher tiers first, and a shared speed
-                // limit splits 高：中：低 = 2 : 1 : 0.5.
-                if (task.status != TaskStatus.DONE) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "优先级（排队时先开始高的；多任务一起下又设了限速时，份额按 高：中：低 = 2：1：0.5 分）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ChipRow(
-                        options = listOf(
-                            TaskPriority.HIGH to "高",
-                            TaskPriority.NORMAL to "中",
-                            TaskPriority.LOW to "低",
-                        ),
-                        selected = TaskPriority.clamp(task.priority),
-                        onPick = onPriority,
-                    )
-                }
+                // v9.3.0 Step C (design card §3): the per-task
+                // speed cap and the priority picker live in the
+                // "更多操作" capsule now (see below) — moved,
+                // not deleted; their parenthetical explanations
+                // are gone there too (删旁白）.
                 // The sources / checksum / verify / headers /
                 // note / diagnostics buttons that used to stack
                 // here one per line now live in the compact
@@ -10910,9 +10842,10 @@ fun TaskCard(
                 // that button; the cancel flag is process-wide,
                 // so 取消校验 stops either one. The v1.9 headers
                 // button is in the same flow.
-                if (task.retryCount > 0 && DownloadCenter.cardFieldShown(CardFields.RETRY_COUNT)) {
-                    InfoRow("重试次数：", "${task.retryCount} 次（分片级）")
-                }
+                // v9.3.0 Step C (design card §3): the retry count
+                // lives in the "更多操作" capsule now (see below)
+                // — moved, not deleted; the "（分片级）" tail is
+                // gone there (删旁白）.
                 // v2.8: the user's own note — displayed above
                 // the system's note line and editable whatever
                 // the status (a note on a DONE task is how you
@@ -10924,13 +10857,323 @@ fun TaskCard(
                 // The 加备注 and 复制诊断信息 (v3.8, redacted —
                 // see TaskDiagnostics) buttons are in the compact
                 // action flow below (v7.7.0 Step C2).
-                if (task.note.isNotBlank()) {
+                // v9.3.0 Step C (design card §3 删旁白): the
+                // best-connections sentence is shown as a short
+                // row inside the "更多操作" capsule instead —
+                // this line shows only what remains of the note.
+                val noteRest = BestConnNote.withoutHint(task.note)
+                if (noteRest.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        task.note,
+                        noteRest,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                // v9.3.0 Step C (design card §3): ONE "更多操作"
+                // capsule for everything the 18:23 screenshot
+                // circled — conn detail, server profile, conn
+                // budget, speed cap, priority, retry count, the
+                // best-connections row, and the seven action
+                // buttons. Default collapsed, remembered in prefs
+                // (CollapseSections.TASK_DETAIL_TOOLS); the inner
+                // sections keep their own keys. The top table
+                // (progress + speed rows + chunk map) is NOT in
+                // here — it stays expanded above.
+                Spacer(Modifier.height(8.dp))
+                CollapsibleSection(
+                    key = CollapseSections.TASK_DETAIL_TOOLS,
+                    title = "更多操作",
+                    summary = CollapseSummaries.moreActionsSummary(expectedHash != null),
+                ) {
+                    // v3.5: per-connection detail — the engine
+                    // sampler's snapshot, republished every second
+                    // on the sampler's existing tick (no new
+                    // polling; the home list's 1 s refresh while
+                    // running is what repaints these rows). Only
+                    // while RUNNING: the snapshot is cleared when
+                    // the run ends, so a paused or finished task
+                    // shows nothing here instead of stale rows.
+                    // HLS downloads segments on parallel
+                    // connections the record does not track
+                    // individually, so HLS tasks honestly show no
+                    // rows (their map above is the progress view).
+                    // The v3.9 cap-held note folds into this same
+                    // block — it is the same connection story, and
+                    // it can appear while connInfos is momentarily
+                    // empty, so the block renders when either is
+                    // present.
+                    if (task.status == TaskStatus.RUNNING &&
+                        (task.connInfos.isNotEmpty() || task.connCapHeld)
+                    ) {
+                        Spacer(Modifier.height(6.dp))
+                        CollapsibleSection(
+                            key = CollapseSections.TASK_CONN_DETAIL,
+                            title = "连接明细",
+                            summary = if (task.connInfos.isNotEmpty()) {
+                                CollapseSummaries.connDetailSummary(task.connInfos)
+                            } else {
+                                "全局连接上限在分摊"
+                            },
+                        ) {
+                            task.connInfos.forEachIndexed { i, ci ->
+                                InfoRow(
+                                    if (ci.chunkIndex >= 0) {
+                                        "连接 ${i + 1}（分片 ${ci.chunkIndex + 1}）："
+                                    } else {
+                                        "连接 ${i + 1}（整条流）："
+                                    },
+                                    "${Format.speed(ci.speedBps)} · 已下 " +
+                                        "${Format.size(ci.downloaded)} / ${Format.size(ci.total)}",
+                                )
+                            }
+                            // v3.9: the global connection cap is
+                            // holding this task below the count it
+                            // would open on its own (see
+                            // ConnectionBudget) — say so here, with
+                            // the live numbers, where the effect is
+                            // visible. connCapHeld is only ever set
+                            // by the segmented engine; task.threads
+                            // is the count it is aiming for.
+                            if (task.connCapHeld) {
+                                if (task.connInfos.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                }
+                                Text(
+                                    "全局连接上限在分摊：所有任务合计最多 " +
+                                        "${DownloadCenter.globalConnectionCap} 条连接，这个任务想要 " +
+                                        "${task.threads} 条、现在 ${task.connInfos.size} 条在跑。" +
+                                        "其他任务下完会自动补上；也可以到设置 → 下载把上限调高。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    // v4.6: server profile (see ServerProfile) — a
+                    // pure aggregation over records the app already
+                    // keeps; rows with no data are absent by
+                    // construction, and the whole section is one
+                    // CardFields switch. The cap is looked up for
+                    // the host of task.url only, and contribution
+                    // rows name hosts, never full mirror URLs (the
+                    // TaskDiagnostics redaction discipline).
+                    if (DownloadCenter.cardFieldShown(CardFields.SERVER_PROFILE)) {
+                        // v5.1 audit round 36: the profile is an
+                        // aggregation (per-source grouping + sort, a
+                        // host-table lookup) and this card recomposes
+                        // every second while visible — memoize it on
+                        // exactly the record fields it reads, plus
+                        // DownloadCenter.hostMemoryVersion for the
+                        // host cap. The sourceBytes fingerprint is
+                        // cheap arithmetic over <= MAX_SOURCES
+                        // entries (no URL parsing, no grouping), so
+                        // the expensive work runs only when an input
+                        // actually changed.
+                        val sourceBytesFingerprint = synchronized(task.sourceBytes) {
+                            task.sourceBytes.entries.fold(0L) { acc, (k, v) ->
+                                acc + k.hashCode() + v
+                            }
+                        }
+                        val profileRows = remember(
+                            task.id, task.peakBps, task.peakConns,
+                            task.totalSize, task.etag, task.lastModified,
+                            task.singleThreadOnly, task.startedAt, task.isHls,
+                            task.sources.size, sourceBytesFingerprint,
+                            task.tailRaceCount, task.duplicateBytes,
+                            task.tailRaceLoserRemainingBytes,
+                            DownloadCenter.hostMemoryVersion,
+                        ) {
+                            com.tuxundown.android.core.ServerProfile.rows(
+                                task, DownloadCenter.hostThreadsCap(task.url),
+                            )
+                        }
+                        if (profileRows.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            // v9.3.0 Step C (design card §3 删旁白）:
+                            // the "都是实际下载里记下来的…" heading
+                            // is gone; the rows themselves are the
+                            // whole content now.
+                            CollapsibleSection(
+                                key = CollapseSections.TASK_SERVER_PROFILE,
+                                title = "服务器画像",
+                                summary = CollapseSummaries.profileSummary(
+                                    profileRows,
+                                ) ?: "共 ${profileRows.size} 行",
+                            ) {
+                                for (row in profileRows) {
+                                    InfoRow(row.label, row.value)
+                                }
+                            }
+                        }
+                    }
+                    // v5.9: connection budget — this task's CURRENT
+                    // granted connection count and the one clamp the
+                    // code can prove is binding (see
+                    // ConnectionBudgetLine). RUNNING only:
+                    // connectionBudgetVerdictFor returns null in
+                    // every other state, so a queued / paused /
+                    // finished task shows no fake figure. The card
+                    // already recomposes on the 1 s liveTick, and
+                    // the allowance is recomputed live inside — no
+                    // new polling here.
+                    DownloadCenter.connectionBudgetVerdictFor(task)?.let { verdict ->
+                        Spacer(Modifier.height(6.dp))
+                        CollapsibleSection(
+                            key = CollapseSections.TASK_CONN_BUDGET,
+                            title = "连接预算",
+                            summary = ConnectionBudgetLine.shortSummary(
+                                verdict.granted, task.displayConnections,
+                            ),
+                        ) {
+                            InfoRow("连接预算：", verdict.line)
+                        }
+                    }
+                    // v2.1: per-task speed cap. It composes with the
+                    // global budget — the smaller limit wins (RateCap)
+                    // — and the engine's limiter reads the record live,
+                    // so changing it mid-download applies at once.
+                    // (v9.3.0 Step C: the parenthetical explanation
+                    // is gone from the title — 删旁白.)
+                    if (task.status != TaskStatus.DONE) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "单任务限速",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        ChipRow(
+                            options = listOf(
+                                0 to "不限", 512 to "512KB", 1024 to "1MB",
+                                3072 to "3MB", 5120 to "5MB",
+                            ),
+                            selected = task.taskLimitKBps,
+                            onPick = onTaskLimit,
+                        )
+                    }
+                    // v3.1: three-tier priority. One switch, two
+                    // effects: the queue starts higher tiers first,
+                    // and a shared speed limit splits
+                    // 高：中：低 = 2 : 1 : 0.5.
+                    // (v9.3.0 Step C: the parenthetical explanation
+                    // is gone from the title — 删旁白.)
+                    if (task.status != TaskStatus.DONE) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "优先级",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        ChipRow(
+                            options = listOf(
+                                TaskPriority.HIGH to "高",
+                                TaskPriority.NORMAL to "中",
+                                TaskPriority.LOW to "低",
+                            ),
+                            selected = TaskPriority.clamp(task.priority),
+                            onPick = onPriority,
+                        )
+                    }
+                    if (task.retryCount > 0 && DownloadCenter.cardFieldShown(CardFields.RETRY_COUNT)) {
+                        Spacer(Modifier.height(6.dp))
+                        InfoRow("重试次数：", "${task.retryCount} 次")
+                    }
+                    // v9.3.0 Step C (design card §3 删旁白）: the
+                    // best-connections sentence as one short row —
+                    // the number is kept, the sentence is not read
+                    // out anymore; absent when there is no data.
+                    BestConnNote.hintOf(task.note)?.let { hint ->
+                        Spacer(Modifier.height(6.dp))
+                        InfoRow("最佳连接数：", "$hint")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (task.status != TaskStatus.DONE) {
+                            CompactActionButton(
+                                if (task.sources.isEmpty()) "加镜像源（多源并下）" else "管理镜像源",
+                                onSources,
+                            )
+                        }
+                        if (task.status != TaskStatus.DONE) {
+                            CompactActionButton(
+                                if (task.headers.isEmpty()) "加请求头（Cookie 等）"
+                                else "查看 / 改请求头（${task.headers.size} 个）",
+                                onHeaders,
+                            )
+                        }
+                        CompactActionButton(
+                            if (task.userNote.isBlank()) "加备注" else "改备注",
+                            onUserNote,
+                        )
+                        if (task.status != TaskStatus.RUNNING) {
+                            CompactActionButton(
+                                if (expectedHash == null) "设置校验哈希" else "改校验哈希",
+                                onChecksum,
+                            )
+                        }
+                        if (task.status == TaskStatus.DONE && expectedHash != null) {
+                            if (task.checksumState == Checksum.STATE_VERIFYING) {
+                                CompactActionButton("取消校验", onCancelVerify)
+                            } else {
+                                CompactActionButton("立即校验", onVerifyHash)
+                            }
+                        }
+                        CompactActionButton("复制诊断信息", { copyTaskDiagnostics() })
+                        if (task.status == TaskStatus.DONE && CardQuickMenu.canRedownload(task)) {
+                            CompactActionButton("再下一次", { redownloadTask() })
+                        }
+                        if (task.status == TaskStatus.DONE) {
+                            // v4.5: export the retained speed curve
+                            // as CSV into the download folder (same
+                            // door as the sniff-list export). A task
+                            // that kept no samples gets a plain
+                            // explanation, never an empty file; a
+                            // write failure is shown, never swallowed.
+                            CompactActionButton("导出速度曲线（CSV）", {
+                                val ctx = context
+                                val csv = SpeedCurveExport.buildCsv(
+                                    task, System.currentTimeMillis(),
+                                )
+                                if (csv == null) {
+                                    Toast.makeText(
+                                        ctx,
+                                        "这个任务没有留下速度曲线，没法导出",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    val name = SpeedCurveExport.exportFileName(
+                                        task.savedName.ifBlank { task.fileName },
+                                    )
+                                    Thread {
+                                        val saved = runCatching {
+                                            PublicStorage.saveTextFile(ctx, name, csv)
+                                        }
+                                        android.os.Handler(
+                                            android.os.Looper.getMainLooper(),
+                                        ).post {
+                                            saved.onSuccess { usedName ->
+                                                Toast.makeText(
+                                                    ctx,
+                                                    "已导出 $usedName 到下载目录",
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            }.onFailure {
+                                                Toast.makeText(
+                                                    ctx,
+                                                    "导出失败：${Errors.human(it)}",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    }.start()
+                                }
+                            })
+                        }
+                    }
                 }
                 // ---- v7.7.0 Step C2: ONE compact action flow
                 // for every status. Every detail action that
@@ -10941,7 +11184,12 @@ fun TaskCard(
                 // is now a CompactActionButton in this FlowRow —
                 // same handlers, same conditions, smaller and
                 // side by side where they fit, so the buttons no
-                // longer stretch the card. ----
+                // longer stretch the card.
+                // v9.3.0 Step C: the mirrors / headers / note /
+                // checksum / diagnostics / redownload / CSV
+                // buttons moved into the "更多操作" capsule above;
+                // what stays here is retry / jump / open / share /
+                // install / delete-file / rename. ----
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     Modifier.fillMaxWidth(),
@@ -10954,46 +11202,13 @@ fun TaskCard(
                     if (task.status == TaskStatus.QUEUED) {
                         CompactActionButton("插队到最前", onJumpQueue)
                     }
-                    if (task.status != TaskStatus.DONE) {
-                        CompactActionButton(
-                            if (task.sources.isEmpty()) "加镜像源（多源并下）" else "管理镜像源",
-                            onSources,
-                        )
-                    }
-                    if (task.status != TaskStatus.RUNNING) {
-                        CompactActionButton(
-                            if (expectedHash == null) "设置校验哈希" else "改校验哈希",
-                            onChecksum,
-                        )
-                    }
-                    if (task.status == TaskStatus.DONE && expectedHash != null) {
-                        if (task.checksumState == Checksum.STATE_VERIFYING) {
-                            CompactActionButton("取消校验", onCancelVerify)
-                        } else {
-                            CompactActionButton("立即校验", onVerifyHash)
-                        }
-                    }
-                    if (task.status != TaskStatus.DONE) {
-                        CompactActionButton(
-                            if (task.headers.isEmpty()) "加请求头（Cookie 等）"
-                            else "查看 / 改请求头（${task.headers.size} 个）",
-                            onHeaders,
-                        )
-                    }
-                    CompactActionButton(
-                        if (task.userNote.isBlank()) "加备注" else "改备注",
-                        onUserNote,
-                    )
-                    CompactActionButton("复制诊断信息", { copyTaskDiagnostics() })
+                    // v9.3.0 Step C (design card §3): the mirrors /
+                    // headers / note / checksum / diagnostics
+                    // buttons live in the "更多操作" capsule now
+                    // (see above) — moved, not deleted.
                     if (task.status == TaskStatus.DONE) {
-                        // v8.5: 「再下一次」 — visibility is
-                        // CardQuickMenu.canRedownload, the same
-                        // pure rule the long-press menu uses
-                        // (DONE + a real url; adopted records
-                        // with url = "" never show it).
-                        if (CardQuickMenu.canRedownload(task)) {
-                            CompactActionButton("再下一次", { redownloadTask() })
-                        }
+                        // v9.3.0 Step C: 「再下一次」 lives in the
+                        // "更多操作" capsule now — moved, not deleted.
                         // ---- quick actions (v1.4 item 9) ----
                         // v6.7.0 Step C: a ghost's open / install /
                         // share are disabled UP FRONT (the file is
@@ -11030,51 +11245,9 @@ fun TaskCard(
                                 "分享", onShare, enabled = !isGhost && !finalizing,
                             )
                         }
-                        // v4.5: export the retained speed curve
-                        // as CSV into the download folder (same
-                        // door as the sniff-list export). A task
-                        // that kept no samples gets a plain
-                        // explanation, never an empty file; a
-                        // write failure is shown, never swallowed.
-                        CompactActionButton("导出速度曲线（CSV）", {
-                            val ctx = context
-                            val csv = SpeedCurveExport.buildCsv(
-                                task, System.currentTimeMillis(),
-                            )
-                            if (csv == null) {
-                                Toast.makeText(
-                                    ctx,
-                                    "这个任务没有留下速度曲线，没法导出",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            } else {
-                                val name = SpeedCurveExport.exportFileName(
-                                    task.savedName.ifBlank { task.fileName },
-                                )
-                                Thread {
-                                    val saved = runCatching {
-                                        PublicStorage.saveTextFile(ctx, name, csv)
-                                    }
-                                    android.os.Handler(
-                                        android.os.Looper.getMainLooper(),
-                                    ).post {
-                                        saved.onSuccess { usedName ->
-                                            Toast.makeText(
-                                                ctx,
-                                                "已导出 $usedName 到下载目录",
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }.onFailure {
-                                            Toast.makeText(
-                                                ctx,
-                                                "导出失败：${Errors.human(it)}",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    }
-                                }.start()
-                            }
-                        })
+                        // v9.3.0 Step C: the CSV export lives in
+                        // the "更多操作" capsule now — moved, not
+                        // deleted.
                         // v7.7.0 Step C2: 删除文件 — the FILE
                         // only, in the card's danger red. A ghost
                         // has no file left to delete, so the

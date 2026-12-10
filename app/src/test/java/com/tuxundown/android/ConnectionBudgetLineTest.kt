@@ -228,4 +228,15 @@ class ConnectionBudgetLineTest {
         assertEquals(1, v.granted)
         assertEquals(ConnectionBudgetLine.Reason.UNLIMITED, v.reason)
     }
+
+    // ---- the shortened summary (v9.3.0 Step C, 删旁白） ----
+
+    @Test
+    fun shortSummaryTwoNumbersOnly() {
+        assertEquals("121 条 · 在跑 9 条", ConnectionBudgetLine.shortSummary(121, 9))
+        // Live == granted: nothing second to say.
+        assertEquals("64 条", ConnectionBudgetLine.shortSummary(64, 64))
+        // Live unknown: the granted count alone.
+        assertEquals("16 条", ConnectionBudgetLine.shortSummary(16, -1))
+    }
 }

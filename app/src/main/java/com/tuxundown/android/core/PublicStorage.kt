@@ -165,14 +165,52 @@ object PublicStorage {
         return out
     }
 
-    /** Human-readable name of the current download location, for the UI. */
-    fun locationLabel(context: Context): String {
-        val custom = DownloadCenter.downloadDirName
-        return if (DownloadCenter.downloadDirUri.isNotBlank() && custom.isNotBlank()) {
-            "自定义文件夹：$custom"
+    /**
+     * v9.3.0 Step C (design card §4): the task's REAL file path
+     * for the detail card — the public Download path with
+     * subfolders in full, or the SAF tree's real path when the
+     * task's document id proves one, else
+     * "自定义文件夹：<名>/<相对路径>". Never invents a
+     * /storage/... path (see [RealPath]).
+     */
+    fun realLocationPath(context: Context, task: TaskRecord): String {
+        val uriText = task.savedUri.ifBlank { task.targetUri }
+        val name = task.savedName.ifBlank { task.fileName }
+        val mediaRelative = if (uriText.isNotBlank() &&
+            DownloadCenter.downloadDirUri.isBlank()
+        ) {
+            runCatching { relativePathOf(context, Uri.parse(uriText)) }.getOrNull()
         } else {
-            "公共「下载」目录"
+            null
         }
+        return RealPath.taskPath(
+            customDir = DownloadCenter.downloadDirUri.isNotBlank(),
+            customName = DownloadCenter.downloadDirName,
+            treeDocId = RealPath.docIdOfTreeUri(DownloadCenter.downloadDirUri),
+            fileDocId = RealPath.docIdOfDocumentUri(uriText),
+            mediaRelativePath = mediaRelative,
+            fileName = name,
+        )
+    }
+
+    /**
+     * v9.3.0 Step C (design card §4): the download DIRECTORY's
+     * real path, for the files page header — the public folder is
+     * "/storage/emulated/0/Download/", a SAF folder shows its
+     * tree's real path when the document id proves one. The old
+     * generic labels ("公共「下载」目录" / bare
+     * "自定义文件夹：<名>") no longer stand in for a path; the
+     * custom-folder form survives only for a non-primary SAF
+     * volume, where no real path exists at all. The [context]
+     * parameter is kept for the call sites; the path itself is
+     * derived from prefs + Uris.
+     */
+    fun locationLabel(context: Context): String {
+        return RealPath.directoryPath(
+            customDir = DownloadCenter.downloadDirUri.isNotBlank(),
+            customName = DownloadCenter.downloadDirName,
+            treeDocId = RealPath.docIdOfTreeUri(DownloadCenter.downloadDirUri),
+        )
     }
 
     /**

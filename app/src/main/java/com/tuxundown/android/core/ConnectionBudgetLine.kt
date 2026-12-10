@@ -95,4 +95,18 @@ object ConnectionBudgetLine {
         }
         return Verdict(granted, reason, line)
     }
+
+    /**
+     * v9.3.0 Step C (design card §3 删旁白): the collapsed
+     * summary is just the two numbers — "121 条 · 在跑 9 条".
+     * The full line (with its reason sentence) stays the content
+     * row; only the summary is shortened. When the live count
+     * equals the granted count there is nothing second to say.
+     */
+    fun shortSummary(granted: Int, liveConnections: Int): String =
+        if (liveConnections >= 0 && liveConnections != granted) {
+            "$granted 条 · 在跑 $liveConnections 条"
+        } else {
+            "$granted 条"
+        }
 }

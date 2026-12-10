@@ -21,8 +21,8 @@ class CollapseSectionsTest {
 
     @Test
     fun allKeysHaveCollapsePrefixAndDefaultCollapsed() {
-        assertEquals(19, CollapseSections.ALL.size)
-        assertEquals(19, CollapseSections.ALL.toSet().size)
+        assertEquals(20, CollapseSections.ALL.size)
+        assertEquals(20, CollapseSections.ALL.toSet().size)
         for (key in CollapseSections.ALL) {
             assertTrue(key, CollapseSections.isKnown(key))
             assertEquals("collapse_$key", CollapseSections.prefKey(key))
@@ -35,6 +35,20 @@ class CollapseSectionsTest {
         assertFalse(CollapseSections.isKnown("noSuchSection"))
         assertFalse(CollapseSections.defaultExpanded("noSuchSection"))
         assertEquals("collapse_noSuchSection", CollapseSections.prefKey("noSuchSection"))
+    }
+
+    // ---- "更多操作" capsule (v9.3.0 Step C) ----
+
+    @Test
+    fun moreActionsSummaryShortAndHashed() {
+        assertEquals(
+            "连接、服务器、限速、优先级、操作",
+            CollapseSummaries.moreActionsSummary(hasHash = false),
+        )
+        assertEquals(
+            "已设校验哈希、服务器、限速、优先级、操作",
+            CollapseSummaries.moreActionsSummary(hasHash = true),
+        )
     }
 
     // ---- ellipsize ----
@@ -61,7 +75,7 @@ class CollapseSectionsTest {
             peakRow(64),
         )
         assertEquals(
-            "断点续传：支持 · 峰值连接 64",
+            "峰值连接 64",
             CollapseSummaries.profileSummary(rows),
         )
     }
@@ -73,7 +87,7 @@ class CollapseSectionsTest {
             peakRow(8),
         )
         assertEquals(
-            "断点续传：不支持 · 峰值连接 8",
+            "峰值连接 8",
             CollapseSummaries.profileSummary(rows),
         )
     }
@@ -106,7 +120,7 @@ class CollapseSectionsTest {
             ConnInfo(chunkIndex = 1, downloaded = 200, total = 1000, speedBps = 2048),
         )
         assertEquals(
-            "2 条连接 · 合计 3.0 KB/秒 · 每秒刷新",
+            "2 条 · 3.0 KB/秒",
             CollapseSummaries.connDetailSummary(infos),
         )
         assertEquals("", CollapseSummaries.connDetailSummary(emptyList()))

@@ -648,8 +648,12 @@ object DownloadCenter {
      * the row stays absent instead of printing a stale figure.
      * Called from the detail card, which the existing 1 s
      * liveTick already recomposes — no new polling.
+     *
+     * v9.3.0 Step C: the verdict form — the detail card needs
+     * the granted count for the shortened summary as well as
+     * the line itself ([ConnectionBudgetLine.shortSummary]).
      */
-    fun connectionBudgetLineFor(task: TaskRecord): String? {
+    fun connectionBudgetVerdictFor(task: TaskRecord): ConnectionBudgetLine.Verdict? {
         if (task.status != TaskStatus.RUNNING) return null
         val othersRunning =
             store.tasks.count { it.status == TaskStatus.RUNNING } > 1
@@ -661,8 +665,12 @@ object DownloadCenter {
             globalCap = globalConnectionCap,
             liveConnections = task.displayConnections,
             othersRunning = othersRunning,
-        ).line
+        )
     }
+
+    /** The [connectionBudgetVerdictFor] line, for callers that only need the text. */
+    fun connectionBudgetLineFor(task: TaskRecord): String? =
+        connectionBudgetVerdictFor(task)?.line
 
     /** v1.4: whole-task automatic retries after a failure (0 = off). */
     var autoRetryCount: Int
