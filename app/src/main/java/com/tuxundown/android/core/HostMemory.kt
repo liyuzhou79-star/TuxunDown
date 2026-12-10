@@ -255,6 +255,18 @@ object HostMemory {
         }
         return out to dropped
     }
+
+    /**
+     * v9.1.0 (audit round 75, Step B): may a restore REPLACE
+     * the current table with this parse result? A section whose
+     * every line was dropped ([dropped] > 0, nothing parsed) is
+     * corrupt input, not an empty table — replacing would wipe
+     * the device's whole learning data over one bad section.
+     * A section that parsed at least one line keeps the
+     * per-line tolerance (bad lines drop, good lines land).
+     */
+    fun restoreWouldWipe(entries: List<Entry>, dropped: Int): Boolean =
+        entries.isEmpty() && dropped > 0
 }
 
 /**

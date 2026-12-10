@@ -334,4 +334,63 @@ class MigrationPackTest {
         assertNull(parsed.stats)
         assertNull(parsed.hostMemory)
     }
+
+    // ---- v9.1.0 (audit round 75, Step B): a stats section
+    // that is present but wrong-typed must degrade to the
+    // current values, never wipe a counter to zero. ----
+
+    @Test
+    fun sanitizeStatsKeepsCurrentOnWrongTypedValues() {
+        val incoming = JSONObject()
+            .put("totalBytes", "corrupt")
+            .put("doneCount", true)
+            .put("todayKey", JSONObject.NULL)
+            .put("todayBytes", "not-a-number")
+            .put("speedSum", JSONObject())
+            .put("speedCount", "three")
+            .put("hostStats", 12345)
+            .put("days", JSONObject.NULL)
+        val clean = Backup.sanitizeStatsJson(incoming, statsJson())
+        assertEquals(123_456_789L, clean.getLong("totalBytes"))
+        assertEquals(42, clean.getInt("doneCount"))
+        assertEquals("2026-11-22", clean.getString("todayKey"))
+        assertEquals(1_024L, clean.getLong("todayBytes"))
+        assertEquals(9_000_000L, clean.getLong("speedSum"))
+        assertEquals(3, clean.getInt("speedCount"))
+        // A non-string value coerces via optString; it does not blank.
+        assertEquals("12345", clean.getString("hostStats"))
+        assertEquals("2026-11-21\t2048\n2026-11-22\t1024", clean.getString("days"))
+    }
+
+    @Test
+    fun sanitizeStatsClampsNegativeCountersToZero() {
+        val incoming = JSONObject()
+            .put("totalBytes", -5L)
+            .put("doneCount", -1)
+            .put("todayBytes", -100L)
+            .put("speedSum", -1L)
+            .put("speedCount", -2)
+        val clean = Backup.sanitizeStatsJson(incoming, statsJson())
+        assertEquals(0L, clean.getLong("totalBytes"))
+        assertEquals(0, clean.getInt("doneCount"))
+        assertEquals(0L, clean.getLong("todayBytes"))
+        assertEquals(0L, clean.getLong("speedSum"))
+        assertEquals(0, clean.getInt("speedCount"))
+    }
+
+    @Test
+    fun sanitizeStatsKeepsValidValuesAndAbsentKeys() {
+        val incoming = JSONObject()
+            .put("totalBytes", 777L)
+            .put("todayKey", "2026-12-10")
+        val clean = Backup.sanitizeStatsJson(incoming, statsJson())
+        assertEquals(777L, clean.getLong("totalBytes"))
+        assertEquals("2026-12-10", clean.getString("todayKey"))
+        assertEquals(42, clean.getInt("doneCount"))
+        assertEquals(1_024L, clean.getLong("todayBytes"))
+        assertEquals(9_000_000L, clean.getLong("speedSum"))
+        assertEquals(3, clean.getInt("speedCount"))
+        assertEquals("example.com\t123456\t7", clean.getString("hostStats"))
+        assertEquals("2026-11-21\t2048\n2026-11-22\t1024", clean.getString("days"))
+    }
 }

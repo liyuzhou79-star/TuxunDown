@@ -1179,6 +1179,16 @@ fun DownApp() {
                                 "，按主机学习数据也已恢复"
                             }
                         }
+                        // v9.1.0 (audit round 75, Step B): a pure
+                        // import used to leave the home-screen
+                        // widget showing pre-import counts — nothing
+                        // on this path refreshed it (the widget has
+                        // no periodic update; the service only
+                        // refreshes while it runs). Refresh here so
+                        // the widget shows the restored tasks at
+                        // once; the updater no-ops when no widget
+                        // exists and swallows its own failures.
+                        com.tuxundown.android.widget.WidgetUpdater.refresh(context)
                         Toast.makeText(
                             context,
                             if (msg.isEmpty()) "备份里没有可恢复的内容" else "导入完成：$msg",

@@ -6,6 +6,7 @@ import com.tuxundown.android.core.TaskRecord
 import com.tuxundown.android.core.TaskStatus
 import com.tuxundown.android.core.TaskStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -291,6 +292,31 @@ class TaskStoreJsonTest {
         assertEquals("https://a.b/page", exported[0].headers["Referer"])
         val onDisk = TaskStore.deserialize(TaskStore.serialize(listOf(t)))
         assertEquals("session=secret", onDisk[0].headers["Cookie"])
+    }
+
+    @Test
+    fun exportTextNeverCarriesRealisticSecretShapes() {
+        // v9.1.0 (audit round 75, Step B): fake values shaped
+        // like real secrets — a Bearer token, an API key, a
+        // Basic credential, a session cookie, a custom token —
+        // must not appear anywhere in the exported backup text,
+        // while the download link itself stays verbatim.
+        val t = TaskRecord(url = "https://example.com/big.iso", fileName = "big.iso")
+        t.headers["Cookie"] = "session=FAKESESSION12345"
+        t.headers["Authorization"] = "Bearer FAKEBEARER67890"
+        t.headers["X-Api-Key"] = "sk-FAKEAPIKEYABCDEF"
+        t.headers["Proxy-Authorization"] = "Basic RkFLRVRSR0V0"
+        t.headers["X-Custom-Token"] = "FAKETOKENXYZ"
+        t.headers["Referer"] = "https://example.com/page"
+        val exported = TaskStore.serialize(listOf(t), stripSensitiveHeaders = true)
+        for (secret in listOf(
+            "FAKESESSION12345", "FAKEBEARER67890", "sk-FAKEAPIKEYABCDEF",
+            "RkFLRVRSR0V0", "FAKETOKENXYZ",
+        )) {
+            assertFalse("leaked: $secret", exported.contains(secret))
+        }
+        assertTrue(exported.contains("https://example.com/big.iso"))
+        assertTrue(exported.contains("https://example.com/page"))
     }
 
     @Test

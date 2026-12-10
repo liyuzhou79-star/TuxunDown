@@ -1217,17 +1217,23 @@ object DownloadCenter {
     }
 
     /** Apply a statistics object from a migration pack; absent
-     *  keys keep their current values (same rule as settings). */
+     *  keys keep their current values (same rule as settings).
+     *  v9.1.0 (audit round 75, Step B): the values go through
+     *  [Backup.sanitizeStatsJson] first — a present-but-wrong-
+     *  typed key used to fall to the bare optLong/optInt 0 and
+     *  wipe its counter; now it keeps the current value, and a
+     *  negative counter clamps to 0. */
     fun applyStatsJson(o: org.json.JSONObject) {
+        val clean = Backup.sanitizeStatsJson(o, statsSnapshotJson())
         val e = prefs().edit()
-        if (o.has("totalBytes")) e.putLong("statsTotalBytes", o.optLong("totalBytes"))
-        if (o.has("doneCount")) e.putInt("statsDoneCount", o.optInt("doneCount"))
-        if (o.has("todayKey")) e.putString("statsTodayKey", o.optString("todayKey"))
-        if (o.has("todayBytes")) e.putLong("statsTodayBytes", o.optLong("todayBytes"))
-        if (o.has("speedSum")) e.putLong("statsSpeedSum", o.optLong("speedSum"))
-        if (o.has("speedCount")) e.putInt("statsSpeedCount", o.optInt("speedCount"))
-        if (o.has("hostStats")) e.putString("hostStats", o.optString("hostStats"))
-        if (o.has("days")) e.putString("statsDays", o.optString("days"))
+        e.putLong("statsTotalBytes", clean.getLong("totalBytes"))
+        e.putInt("statsDoneCount", clean.getInt("doneCount"))
+        e.putString("statsTodayKey", clean.getString("todayKey"))
+        e.putLong("statsTodayBytes", clean.getLong("todayBytes"))
+        e.putLong("statsSpeedSum", clean.getLong("speedSum"))
+        e.putInt("statsSpeedCount", clean.getInt("speedCount"))
+        e.putString("hostStats", clean.getString("hostStats"))
+        e.putString("statsDays", clean.getString("days"))
         e.apply()
     }
 
@@ -1254,6 +1260,10 @@ object DownloadCenter {
     fun applyHostMemory(text: String) {
         val (entries, dropped) = HostMemory.parseWithLoss(text)
         noteSubStoreDropped(dropped)
+        // v9.1.0 (audit round 75, Step B): a section whose every
+        // line dropped is corrupt, not empty — keep the current
+        // table instead of wiping the device's learning data.
+        if (HostMemory.restoreWouldWipe(entries, dropped)) return
         // Round 71: the replace takes the host-table lock like
         // every other writer, so a restore landing mid-run is
         // serialized against the engines' record* writes instead

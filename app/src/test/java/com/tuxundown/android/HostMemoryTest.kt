@@ -410,4 +410,26 @@ class HostMemoryTest {
         g.onClearAll()
         assertFalse(g.mayLearn("", 0L))
     }
+
+    // ---- v9.1.0 (audit round 75, Step B): a hostMemory
+    // section whose every line dropped must not wipe the
+    // current table on restore. ----
+
+    @Test
+    fun restoreWouldWipeOnlyWhenNothingParsed() {
+        assertTrue(HostMemory.restoreWouldWipe(emptyList(), 1))
+        assertTrue(HostMemory.restoreWouldWipe(emptyList(), 3))
+        assertFalse(HostMemory.restoreWouldWipe(emptyList(), 0))
+        val one = HostMemory.recordSuccess(emptyList(), "a.com", 16, now)
+        assertFalse(HostMemory.restoreWouldWipe(one, 2))
+        assertFalse(HostMemory.restoreWouldWipe(one, 0))
+    }
+
+    @Test
+    fun allGarbageHostMemorySectionCountsAsWipe() {
+        val (entries, dropped) = HostMemory.parseWithLoss("garbage line\nno tabs here")
+        assertTrue(entries.isEmpty())
+        assertEquals(2, dropped)
+        assertTrue(HostMemory.restoreWouldWipe(entries, dropped))
+    }
 }

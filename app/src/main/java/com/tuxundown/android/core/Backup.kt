@@ -96,6 +96,52 @@ object Backup {
     }
 
     /**
+     * v9.1.0 (audit round 75, Step B): sanitize a migration-pack
+     * stats section before it is stored. The bare
+     * optLong/optInt/optString forms return 0 / "" for a
+     * present-but-wrong-typed value, so one corrupt key used to
+     * wipe its counter to zero — the "absent keeps, illegal
+     * degrades" rule [DownloadCenter.applySettingsJson] already
+     * follows was missing here. Every key now falls back to the
+     * device's current value, and counters clamp at 0 (a counter
+     * is never negative). Keys absent from [incoming] keep the
+     * current value as well, so the result is always a complete
+     * stats object, ready to store as-is.
+     */
+    fun sanitizeStatsJson(incoming: JSONObject, current: JSONObject): JSONObject {
+        val out = JSONObject()
+        out.put(
+            "totalBytes",
+            incoming.optLong("totalBytes", current.optLong("totalBytes", 0))
+                .coerceAtLeast(0),
+        )
+        out.put(
+            "doneCount",
+            incoming.optInt("doneCount", current.optInt("doneCount", 0))
+                .coerceAtLeast(0),
+        )
+        out.put("todayKey", incoming.optString("todayKey", current.optString("todayKey", "")))
+        out.put(
+            "todayBytes",
+            incoming.optLong("todayBytes", current.optLong("todayBytes", 0))
+                .coerceAtLeast(0),
+        )
+        out.put(
+            "speedSum",
+            incoming.optLong("speedSum", current.optLong("speedSum", 0))
+                .coerceAtLeast(0),
+        )
+        out.put(
+            "speedCount",
+            incoming.optInt("speedCount", current.optInt("speedCount", 0))
+                .coerceAtLeast(0),
+        )
+        out.put("hostStats", incoming.optString("hostStats", current.optString("hostStats", "")))
+        out.put("days", incoming.optString("days", current.optString("days", "")))
+        return out
+    }
+
+    /**
      * Read a backup text. Three shapes are accepted:
      *  - the v3.6 migration pack produced by [buildMigration];
      *  - the v1.8 object format produced by [build] (no stats /
