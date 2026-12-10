@@ -153,4 +153,42 @@ class FailureNotifyTest {
         assertEquals(list, FailureNotify.prune(list, setOf("id-zzz")))
         assertEquals(list, FailureNotify.prune(list, emptySet()))
     }
+
+    // ---- v9.0.0 (audit round 74, Step A): pruneEmptied — the
+    // exact gate on which the service cancels the failure
+    // notification. The service-side removals that used to
+    // bypass onRecordsRemoved now report through it; this pins
+    // the verdict the cancel depends on.
+
+    @Test
+    fun pruneEmptiedTrueWhenLastEntryRemoved() {
+        var list = emptyList<FailureNotify.Failed>()
+        list = FailureNotify.add(list, failed("a.zip", 0), 0)
+        assertTrue(FailureNotify.pruneEmptied(list, setOf("id-a.zip")))
+    }
+
+    @Test
+    fun pruneEmptiedFalseWhenEntriesRemain() {
+        var list = emptyList<FailureNotify.Failed>()
+        list = FailureNotify.add(list, failed("a.zip", 0), 0)
+        list = FailureNotify.add(list, failed("b.zip", 1_000), 1_000)
+        assertFalse(FailureNotify.pruneEmptied(list, setOf("id-a.zip")))
+    }
+
+    @Test
+    fun pruneEmptiedFalseWhenListAlreadyEmpty() {
+        // Nothing was standing, so there is no notification to
+        // cancel — an empty list must not read as "emptied".
+        assertFalse(
+            FailureNotify.pruneEmptied(emptyList(), setOf("id-a.zip"))
+        )
+    }
+
+    @Test
+    fun pruneEmptiedFalseWhenIdsUnknown() {
+        var list = emptyList<FailureNotify.Failed>()
+        list = FailureNotify.add(list, failed("a.zip", 0), 0)
+        assertFalse(FailureNotify.pruneEmptied(list, setOf("id-zzz")))
+        assertFalse(FailureNotify.pruneEmptied(list, emptySet()))
+    }
 }

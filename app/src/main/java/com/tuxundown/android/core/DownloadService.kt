@@ -683,6 +683,17 @@ class DownloadService : Service() {
                                 PublicStorage.deleteTarget(this, t)
                             }
                             DownloadCenter.store.remove(t)
+                            // v9.0.0 (audit round 74, Step A): a
+                            // service-side removal reports through
+                            // the same funnel as every UI deletion
+                            // (see onRecordsDeleted) — this branch
+                            // can delete a FAILED record whose
+                            // failure notification is still
+                            // standing (stale cancel tap landing
+                            // after the final failure), and without
+                            // the report its 重试 button would keep
+                            // pointing at a gone record.
+                            DownloadCenter.onRecordsRemoved(listOf(t))
                         }.start()
                     }
                 }
@@ -1509,6 +1520,15 @@ class DownloadService : Service() {
                     // the record.
                     PublicStorage.deleteTarget(this, task)
                     store.remove(task)
+                    // v9.0.0 (audit round 74, Step A): report the
+                    // service-side removal through the same funnel
+                    // as UI deletions (see onRecordsDeleted) — a
+                    // failure notification from an EARLIER final
+                    // failure of this same task may still be
+                    // standing (the user retried it, it ran again
+                    // and was deleted mid-run), and its 重试 button
+                    // must not outlive the record.
+                    DownloadCenter.onRecordsRemoved(listOf(task))
                     return false
                 }
                 // v2.1 audit (C9): decide completion from the
@@ -1548,6 +1568,17 @@ class DownloadService : Service() {
                     // semantics of deleting a DONE card.
                     if (DownloadCenter.consumeCancelled(task)) {
                         store.remove(task)
+                        // v9.0.0 (audit round 74, Step A): same
+                        // funnel as UI deletions — finalizeFinished
+                        // just above already posted this task's
+                        // completion notification, so its merge-list
+                        // entry must go, or a second completion
+                        // inside the 15 s window would merge and
+                        // name a record that no longer exists.
+                        // (The completion notification itself stays
+                        // standing, by design: the file is kept and
+                        // its 打开/分享 still work.)
+                        DownloadCenter.onRecordsRemoved(listOf(task))
                     }
                     return false
                 }
@@ -1679,6 +1710,14 @@ class DownloadService : Service() {
             if (DownloadCenter.consumeCancelled(task)) {
                 PublicStorage.deleteTarget(this, task)
                 store.remove(task)
+                // v9.0.0 (audit round 74, Step A): same funnel as
+                // UI deletions — this task is FAILED in its retry
+                // backoff, and a failure notification from an
+                // EARLIER final failure of this same task may still
+                // be standing (retried, failed again, deleted
+                // mid-backoff); without the report its 重试 button
+                // would keep pointing at a gone record.
+                DownloadCenter.onRecordsRemoved(listOf(task))
                 return false
             }
             // If the user took over meanwhile (paused / re-queued /
@@ -1900,6 +1939,15 @@ class DownloadService : Service() {
             // exactly the semantics of deleting a DONE card.
             if (DownloadCenter.consumeCancelled(task)) {
                 store.remove(task)
+                // v9.0.0 (audit round 74, Step A): same funnel as
+                // UI deletions — finalizeFinished just above already
+                // posted this task's completion notification, so its
+                // merge-list entry must go, or a second completion
+                // inside the 15 s window would merge and name a
+                // record that no longer exists. (The completion
+                // notification itself stays standing, by design:
+                // the file is kept and its 打开/分享 still work.)
+                DownloadCenter.onRecordsRemoved(listOf(task))
             }
             rescheduleDailyIfNeeded(task)
         } finally {
@@ -2599,7 +2647,13 @@ class DownloadService : Service() {
          * v7.5 (audit round 60, Step C): the notification-
          * residue收口 for record deletion. Called (through
          * DownloadCenter.onRecordsRemoved) by every UI path
-         * that removes task records in this process:
+         * that removes task records in this process — and,
+         * since v9.0.0 (audit round 74, Step A), by the
+         * service's own removals too (notification-action
+         * cancel, delete-during-run / backoff / finalize):
+         * those used to bypass the funnel, leaving a standing
+         * failure notification with a dead 重试 button or a
+         * merge-list entry naming a gone record.
          *
          * - entries for the deleted ids are pruned from both
          *   merge lists, so a later merged summary never names
@@ -2624,10 +2678,13 @@ class DownloadService : Service() {
             runCatching {
                 var failureEmptied = false
                 synchronized(failureLock) {
-                    val pruned = FailureNotify.prune(recentFailures, taskIds)
+                    // v9.0.0 (audit round 74, Step A): the
+                    // emptied verdict is FailureNotify's own pure
+                    // call now, so the cancel gate is unit-pinned
+                    // instead of re-derived inline.
                     failureEmptied =
-                        pruned.size < recentFailures.size && pruned.isEmpty()
-                    recentFailures = pruned
+                        FailureNotify.pruneEmptied(recentFailures, taskIds)
+                    recentFailures = FailureNotify.prune(recentFailures, taskIds)
                 }
                 synchronized(completionLock) {
                     recentCompletions =

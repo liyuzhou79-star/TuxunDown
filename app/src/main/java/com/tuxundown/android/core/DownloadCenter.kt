@@ -908,7 +908,10 @@ object DownloadCenter {
      * record-deletion path reports through AFTER the records
      * are gone (MainActivity.deleteTask, this cleanup, the
      * downloaded-files page, duplicate deletion, reconcile
-     * dispositions). It hands the removed ids to
+     * dispositions) — and, since v9.0.0 (audit round 74,
+     * Step A), the service's own removals too (notification-
+     * action cancel, delete-during-run / backoff / finalize).
+     * It hands the removed ids to
      * [DownloadService.onRecordsDeleted], which prunes the
      * notification merge lists and cancels the failure
      * notification when its last entry goes — same process,

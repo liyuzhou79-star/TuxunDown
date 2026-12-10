@@ -73,6 +73,20 @@ object FailureNotify {
     fun prune(list: List<Failed>, taskIds: Set<String>): List<Failed> =
         list.filter { it.taskId !in taskIds }
 
+    /**
+     * v9.0.0 (audit round 74, Step A): whether pruning [list]
+     * by [taskIds] removed the LAST entry — the exact condition
+     * on which the service cancels the failure notification
+     * (see DownloadService.onRecordsDeleted). An already-empty
+     * list counts as NOT emptied: nothing was standing, so
+     * there is no notification to cancel and no cancel to
+     * issue. Pure, unit-tested.
+     */
+    fun pruneEmptied(list: List<Failed>, taskIds: Set<String>): Boolean {
+        if (list.isEmpty()) return false
+        return prune(list, taskIds).isEmpty()
+    }
+
     fun isMerged(list: List<Failed>): Boolean = list.size >= 2
 
     fun title(list: List<Failed>): String = "${list.size} 个文件下载失败"
