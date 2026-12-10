@@ -896,7 +896,7 @@ fun DownApp() {
     val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "8.7.0"
+        }.getOrNull() ?: "8.8.0"
     }
     var showGuide by remember {
         // v2.2 safe mode: after 2+ consecutive crashes, first-
@@ -9429,7 +9429,10 @@ fun GuideOverlay(version: String, onDone: () -> Unit) {
             "在服务器按单条连接限速时，速度可以达到浏览器单线程的数倍乃至十几倍。" +
             "免费开源，没有广告，不用注册账号。",
         "本版更新（v$version）" to
-            "· 修好了已下载文件删不掉的问题：在部分手机上，公共「下载」目录里的文件直接删会被系统拒绝，之前只能提示删不掉。现在改成：直接删不掉时，系统会弹出一个确认框，你点确认后由系统来删；点取消就什么都不动。删完会再核对一遍文件到底还在不在，删成了、取消了、还是没删掉，都会如实告诉你。详情页的「删除文件」和文件页的删除都走这条新路\n" +
+            "· 主页进度不再卡住：之前开着主页开始下载，进度和速度要等很久、甚至要切一下筛选栏才会动。现在下载中的任务每秒自己刷新，校验中的进度也一样，不用再手动切栏。\n" +
+            "· 一键对账能清理系统下载器留下的半成品：文件页对账新增一组「系统下载器留下的半成品」，就是浏览器等系统下载器中途留下的 .pending-<编号>-<文件名> 文件，不是本 App 下的。它们现在单独列出来，可以逐个删除；删之前请确认浏览器里没有正在下这个文件，因为本 App 查不到别的 App 的下载状态。\n" +
+            "· 高级内容默认收起来了：任务详情、统计、诊断页面里的大段高级内容（连接明细、服务器画像、分片图这些）现在默认只显示一行摘要，点一下再展开，展开状态会记住，下次打开还是展开的。进度、速度、大小和主要按钮不受影响。\n" +
+            "· 速度又查了一轮：把可能拖慢下载的五处（缓冲、分片、收尾同步、采样记账、起步放行）都查了一遍，App 这边没有拖后腿。实话说清楚：下载快慢卡在你的网速和对方服务器上，不在手机 CPU，也没有「调用手机算力加速」这种功能。\n" +
             "· 升级方式不变：签名和以前一致，直接覆盖安装，任务记录都保留；没有新增权限，也没有新增第三方组件",
         "核心用法" to
             "点「新建下载」，把链接粘进来就行：\n" +
@@ -9942,7 +9945,7 @@ fun TaskCard(
         val version = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .versionName
-        }.getOrNull() ?: "8.7.0"
+        }.getOrNull() ?: "8.8.0"
         val cm = ctx.getSystemService(
             android.content.Context.CLIPBOARD_SERVICE,
         ) as android.content.ClipboardManager
