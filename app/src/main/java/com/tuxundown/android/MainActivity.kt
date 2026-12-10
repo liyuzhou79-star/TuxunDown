@@ -169,6 +169,7 @@ import com.tuxundown.android.core.ProxySettings
 import com.tuxundown.android.core.PublicStorage
 import com.tuxundown.android.core.Reconcile
 import com.tuxundown.android.core.RealPath
+import com.tuxundown.android.core.RunningEta
 import com.tuxundown.android.core.ScheduleTime
 import com.tuxundown.android.core.ShortLinkExpander
 import com.tuxundown.android.core.SniffHistory
@@ -10628,6 +10629,60 @@ fun TaskCard(
                 }
             }
 
+            // v9.3.0 Step C2 (design card §3 RED LINE 3, updated
+            // 2026-12-10 by the coordinator on the user's own words
+            // "顶部那块默认展开，一直显示，不许折叠"): the RUNNING
+            // table lives HERE — under the progress bar, outside
+            // the "详细信息" branch — so it shows folded and
+            // expanded alike, same as the DONE table above. Row
+            // order and conditions are unchanged (§3); only the
+            // location moved. PAUSED / FAILED / QUEUED rows stay
+            // in the expanded branch.
+            if (task.status == TaskStatus.RUNNING) {
+                Spacer(Modifier.height(6.dp))
+                InfoRow("速度：", Format.speed(task.speedBps))
+                if (task.avgBps > 0 && DownloadCenter.cardFieldShown(CardFields.AVG_SPEED)) InfoRow("平均速度：", Format.speed(task.avgBps))
+                if (task.peakBps > 0) InfoRow("峰值速度：", Format.speed(task.peakBps))
+                val eta = Format.eta(task.etaSeconds)
+                InfoRow(
+                    "剩余时间：",
+                    // The empty-ETA distinction (v5.3, audit
+                    // round 38) lives in RunningEta.displayText
+                    // and is pinned by RunningEtaTest.
+                    RunningEta.displayText(eta, task.totalSize),
+                )
+                InfoRow(
+                    "已下载：",
+                    "${Format.size(task.downloaded)} / ${Format.size(task.totalSize)}",
+                )
+                if (task.totalSize > 0) {
+                    InfoRow("剩余：", Format.size(task.totalSize - task.downloaded))
+                }
+                if (DownloadCenter.cardFieldShown(CardFields.CHUNKS) &&
+                    task.chunkSize > 0 && task.totalSize > 0
+                ) {
+                    // v4.2: the count comes from the task's own
+                    // grid — uniform math undercounts a two-zone
+                    // grid's fine head. (Same row as the expanded
+                    // branch below, which now only serves
+                    // PAUSED / FAILED / QUEUED.)
+                    val total = ChunkPlanner.chunkCount(
+                        ChunkPlanner.gridOf(
+                            task.totalSize, task.chunkSize,
+                            task.fineChunkSize, task.fineChunkCount,
+                        )
+                    )
+                    InfoRow(
+                        "分片：",
+                        // v5.3 (audit round 38): the count is
+                        // TaskRecord.displayConnections — while
+                        // RUNNING it is the sampler's live count,
+                        // not the scaler target threads holds.
+                        "已完成 ${task.chunkDone.count { it }}/$total 块 · ${task.displayConnections} 条连接",
+                    )
+                }
+            }
+
             if (!expanded) {
                 // ---- collapsed ("较少详细信息"): one status line ----
                 Spacer(Modifier.height(6.dp))
@@ -10758,33 +10813,10 @@ fun TaskCard(
                 }
                 Spacer(Modifier.height(8.dp))
                 when (task.status) {
-                    TaskStatus.RUNNING -> {
-                        InfoRow("速度：", Format.speed(task.speedBps))
-                        if (task.avgBps > 0 && DownloadCenter.cardFieldShown(CardFields.AVG_SPEED)) InfoRow("平均速度：", Format.speed(task.avgBps))
-                        if (task.peakBps > 0) InfoRow("峰值速度：", Format.speed(task.peakBps))
-                        val eta = Format.eta(task.etaSeconds)
-                        InfoRow(
-                            "剩余时间：",
-                            // v5.3 (audit round 38): etaSeconds is
-                            // -1 both for "speed not sampled yet"
-                            // and for "size unknown" (every HLS
-                            // task, every chunked response) — the
-                            // old blanket 计算中… promised a number
-                            // that can never come for the second
-                            // kind, while every other surface just
-                            // hides its ETA there. Say which it is.
-                            eta.ifBlank {
-                                if (task.totalSize <= 0) "还不知道大小，没法估算" else "计算中…"
-                            },
-                        )
-                        InfoRow(
-                            "已下载：",
-                            "${Format.size(task.downloaded)} / ${Format.size(task.totalSize)}",
-                        )
-                        if (task.totalSize > 0) {
-                            InfoRow("剩余：", Format.size(task.totalSize - task.downloaded))
-                        }
-                    }
+                    // v9.3.0 Step C2: the RUNNING table moved above
+                    // the fold (under the progress bar) — see the
+                    // RED LINE block there; nothing renders here.
+                    TaskStatus.RUNNING -> Unit
                     TaskStatus.PAUSED -> {
                         InfoRow(
                             "已下载：",
@@ -10883,8 +10915,12 @@ fun TaskCard(
                         color = WinPalette.Red,
                     )
                 }
+                // v9.3.0 Step C2: RUNNING renders its own 分片
+                // row above the fold now, so this one only serves
+                // PAUSED / FAILED / QUEUED (DONE never had it).
                 if (DownloadCenter.cardFieldShown(CardFields.CHUNKS) &&
-                    task.chunkSize > 0 && task.totalSize > 0 && task.status != TaskStatus.DONE
+                    task.chunkSize > 0 && task.totalSize > 0 && task.status != TaskStatus.DONE &&
+                    task.status != TaskStatus.RUNNING
                 ) {
                     // v4.2: the count comes from the task's own
                     // grid — uniform math undercounts a two-zone
