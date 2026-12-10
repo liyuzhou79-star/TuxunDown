@@ -1138,10 +1138,18 @@ fun DownApp() {
                             // applied; only the display lied).
                             bootResumeUi = DownloadCenter.bootResume
                             // Restore refresh: tail-race, card
-                            // fields and site grouping mirrors.
+                            // fields and site grouping mirrors —
+                            // v9.3.0 Step A: the collapsed-site
+                            // set too, or the grouped view keeps
+                            // the pre-restore folds while
+                            // DownloadCenter already holds the
+                            // restored ones (same stale-mirror
+                            // shape the v3.1 audit caught for the
+                            // settings mirrors above).
                             tailRaceUi = DownloadCenter.tailRaceEnabled
                             cardFieldsUi = DownloadCenter.cardFieldsSnapshot()
                             groupBySite = DownloadCenter.taskGroupBySite
+                            collapsedSites = DownloadCenter.collapsedSites
                             sortFoldersUi = DownloadCenter.sortSubfolders
                             archiveDaysUi = DownloadCenter.archiveAfterDays
                             userAgentUi = DownloadCenter.userAgent
