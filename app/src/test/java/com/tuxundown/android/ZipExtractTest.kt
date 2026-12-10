@@ -93,4 +93,73 @@ class ZipExtractTest {
         assertFalse(ok)
         assertTrue(g.writtenBytes > ZipExtract.MAX_TOTAL_BYTES)
     }
+
+    @Test
+    fun rollbackNoteSaysWhatReallyHappened() {
+        // v9.2.0 (audit round 76, Step A): the failure text
+        // must not claim "已清理" when the best-effort
+        // rollback did not get everything.
+        assertEquals(
+            "已清理解出一半的文件",
+            ZipExtract.rollbackNote(true),
+        )
+        assertEquals(
+            "解出一半的文件没能全清掉，部分文件可能还留在下载目录里",
+            ZipExtract.rollbackNote(false),
+        )
+    }
+
+    @Test
+    fun pickFolderNameFirstFreeWins() {
+        assertEquals(
+            "a.b",
+            ZipExtract.pickFolderName("a.b", 1_700_000_000_000L) { false },
+        )
+        // A dotted folder name is ONE stem: "a.b (1)", never
+        // "a (1).b" (that is FreeName's file split).
+        assertEquals(
+            "a.b (1)",
+            ZipExtract.pickFolderName("a.b", 1_700_000_000_000L) { it == "a.b" },
+        )
+        assertEquals(
+            "a.b (2)",
+            ZipExtract.pickFolderName("a.b", 1_700_000_000_000L) {
+                it == "a.b" || it == "a.b (1)"
+            },
+        )
+    }
+
+    @Test
+    fun pickFolderNameFallsBackToTimestampAfter999() {
+        // v9.2.0 (audit round 76, Step A): the search that
+        // used to loop unbounded now caps at 999 like
+        // FreeName, then a timestamp suffix, then its own
+        // numbered variants — never overwriting.
+        val now = 1_700_000_000_000L
+        val taken = (0..999).map {
+            if (it == 0) "pack" else "pack ($it)"
+        }.toSet()
+        assertEquals(
+            "pack-$now",
+            ZipExtract.pickFolderName("pack", now) { it in taken },
+        )
+        assertEquals(
+            "pack-$now (1)",
+            ZipExtract.pickFolderName("pack", now) {
+                it in taken || it == "pack-$now"
+            },
+        )
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun pickFolderNameThrowsWhenEverythingIsTaken() {
+        val now = 1_700_000_000_000L
+        val taken = buildSet {
+            add("pack")
+            for (n in 1..999) add("pack ($n)")
+            add("pack-$now")
+            for (n in 1..999) add("pack-$now ($n)")
+        }
+        ZipExtract.pickFolderName("pack", now) { it in taken }
+    }
 }

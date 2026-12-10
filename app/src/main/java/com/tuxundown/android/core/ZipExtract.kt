@@ -104,4 +104,54 @@ object ZipExtract {
             return writtenBytes <= MAX_TOTAL_BYTES
         }
     }
+
+    /**
+     * v9.2.0 (audit round 76, Step A): the honest cleanup
+     * sentence for a failed extraction. The rollback deletes
+     * what the run created with direct deletes, best effort —
+     * on some ROMs (Flyme) a direct delete can be refused, so
+     * the failure text must not claim "已清理" unconditionally:
+     * it says so only when every created file really went
+     * away, and says plainly when some may still be sitting in
+     * the download folder. The writer ([ZipExtractor]) passes
+     * the rollback's real outcome in; this stays pure so the
+     * wording is unit-pinned.
+     */
+    fun rollbackNote(cleaned: Boolean): String =
+        if (cleaned) "已清理解出一半的文件"
+        else "解出一半的文件没能全清掉，部分文件可能还留在下载目录里"
+
+    /**
+     * v9.2.0 (audit round 76, Step A): collision-free
+     * EXTRACT-FOLDER naming — the folder side of [FreeName].
+     * The folder search in [ZipExtractor] used to loop
+     * unbounded (one storage query per "name (n)" candidate),
+     * the exact shape audit round 28 bounded for file names
+     * in FreeName; a folder stuffed with same-name extracts
+     * would grind the finalize lane the same way. Same bound
+     * ([FreeName.MAX_NUMBERED]), same timestamp fallback,
+     * same never-overwrite rule — but the whole name is the
+     * stem here: unlike a file name, a folder name like
+     * "a.b" must NOT be split at its dot ("a (1).b" would be
+     * a different folder), so FreeName.pick itself cannot be
+     * reused. Pure, unit-tested.
+     */
+    fun pickFolderName(
+        baseName: String,
+        nowMs: Long,
+        taken: (String) -> Boolean,
+    ): String {
+        if (!taken(baseName)) return baseName
+        for (n in 1..FreeName.MAX_NUMBERED) {
+            val candidate = "$baseName ($n)"
+            if (!taken(candidate)) return candidate
+        }
+        val stamped = "$baseName-$nowMs"
+        if (!taken(stamped)) return stamped
+        for (n in 1..FreeName.MAX_NUMBERED) {
+            val candidate = "$stamped ($n)"
+            if (!taken(candidate)) return candidate
+        }
+        throw IllegalStateException("同名文件夹太多了，起不出不重名的新名字")
+    }
 }

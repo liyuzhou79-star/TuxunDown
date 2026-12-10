@@ -64,7 +64,7 @@ object ZipExtractor {
                             Result(
                                 false,
                                 "自动解压停下了：压缩包里的文件太多或解开后总大小太大" +
-                                    "（防压缩包炸弹的上限），已清理解出一半的文件，原 zip 还在。",
+                                    "（防压缩包炸弹的上限），原 zip 还在。",
                             )
                         )
                     }
@@ -75,7 +75,7 @@ object ZipExtractor {
                                 false,
                                 "自动解压停下了：压缩包里有不安全的文件路径" +
                                     "（${entry.name.take(60)}），为安全起见整包不解，" +
-                                    "已清理解出一半的文件，原 zip 还在。",
+                                    "原 zip 还在。",
                             )
                         )
                     }
@@ -91,7 +91,7 @@ object ZipExtractor {
                                         Result(
                                             false,
                                             "自动解压停下了：解开后的总大小超过上限" +
-                                                "（防压缩包炸弹），已清理解出一半的文件，原 zip 还在。",
+                                                "（防压缩包炸弹），原 zip 还在。",
                                         )
                                     )
                                 }
@@ -126,24 +126,43 @@ object ZipExtractor {
                 "已自动解压到「${sink.folderName}」文件夹（$files 个文件），原 zip 保留。",
             )
         } catch (a: Abort) {
-            rollback(context, created)
-            return a.result
+            // v9.2.0 (audit round 76, Step A): the cleanup
+            // sentence is only honest with the rollback's real
+            // outcome — see ZipExtract.rollbackNote. The Abort
+            // texts above no longer claim it up front.
+            val cleaned = rollback(context, created)
+            return a.result.copy(
+                text = "${a.result.text} ${ZipExtract.rollbackNote(cleaned)}。",
+            )
         } catch (e: Exception) {
-            rollback(context, created)
+            val cleaned = rollback(context, created)
             return Result(
                 false,
-                "自动解压没做成（${Errors.human(e)}），已清理解出一半的文件，原 zip 还在。",
+                "自动解压没做成（${Errors.human(e)}），" +
+                    "${ZipExtract.rollbackNote(cleaned)}，原 zip 还在。",
             )
         } finally {
             runCatching { input.close() }
         }
     }
 
-    /** Best-effort removal of everything one run created. */
-    private fun rollback(context: Context, created: List<Uri>) {
+    /**
+     * Best-effort removal of everything one run created.
+     * True when every created file really went away (vacuously
+     * true when nothing was created) — the caller reports the
+     * outcome honestly instead of assuming it (see
+     * [ZipExtract.rollbackNote]). Direct deletes only, no
+     * dialog: a background rollback has nobody to ask.
+     */
+    private fun rollback(context: Context, created: List<Uri>): Boolean {
+        var allGone = true
         for (uri in created.asReversed()) {
-            runCatching { PublicStorage.deleteByUri(context, uri.toString()) }
+            val gone = runCatching {
+                PublicStorage.deleteByUri(context, uri.toString())
+            }.getOrDefault(false)
+            if (!gone) allGone = false
         }
+        return allGone
     }
 
     /**
@@ -256,12 +275,15 @@ object ZipExtractor {
                 // RELATIVE_PATH (root or a category subfolder).
                 val base = PublicStorage.relativePathOf(context, zipUri)
                 val probe = MediaStoreSink(context, base, baseName)
-                var candidate = baseName
-                var n = 1
-                while (probe.folderTaken(base + candidate + "/")) {
-                    candidate = "$baseName ($n)"
-                    n++
-                }
+                // v9.2.0 (audit round 76, Step A): the collision
+                // search is capped (999 + timestamp fallback) —
+                // see ZipExtract.pickFolderName. The old
+                // unbounded loop ground one storage query per
+                // "name (n)" candidate.
+                val candidate = ZipExtract.pickFolderName(
+                    baseName,
+                    System.currentTimeMillis(),
+                ) { probe.folderTaken(base + it + "/") }
                 return MediaStoreSink(context, base, candidate)
             }
         }
@@ -306,12 +328,13 @@ object ZipExtractor {
             fun open(context: Context, treeUriText: String, baseName: String): SafSink {
                 val tree = DocumentFile.fromTreeUri(context, Uri.parse(treeUriText))
                     ?: throw IllegalStateException("自定义文件夹打不开，没法解压")
-                var candidate = baseName
-                var n = 1
-                while (tree.findFile(candidate) != null) {
-                    candidate = "$baseName ($n)"
-                    n++
-                }
+                // v9.2.0 (audit round 76, Step A): capped like
+                // the MediaStore side — see
+                // ZipExtract.pickFolderName.
+                val candidate = ZipExtract.pickFolderName(
+                    baseName,
+                    System.currentTimeMillis(),
+                ) { tree.findFile(it) != null }
                 val folder = tree.createDirectory(candidate)
                     ?: throw IllegalStateException("在自定义文件夹里建不了解压文件夹")
                 return SafSink(context, folder, candidate)
