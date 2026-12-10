@@ -93,5 +93,24 @@ class FinalizeGate {
          * exists when finalize reaches them.
          */
         fun mayFireCompletionSideEffects(recordExists: Boolean): Boolean = recordExists
+
+        /**
+         * v9.2.0 (audit round 76, Step B): the completion
+         * auto-action (auto-install / auto-open) must not fire
+         * for a file whose own finalize verify came back
+         * MISMATCHED — the same rule that already keeps a
+         * mismatched file from being unpacked. A hash that does
+         * not match means the bytes may be damaged or the wrong
+         * file, so handing them to a viewer — or to the system
+         * installer for an APK — would only present a corrupt
+         * file as if it were fine. A verify that never ran
+         * (switch off / no hash attached, STATE_NONE) or one
+         * that matched does not block the action; only a
+         * recorded mismatch does. A stale mismatch cannot
+         * reach here: a fresh run resets the state to NONE
+         * first (DownloadService run start).
+         */
+        fun mayRunCompletionAction(checksumState: Int): Boolean =
+            checksumState != Checksum.STATE_MISMATCHED
     }
 }

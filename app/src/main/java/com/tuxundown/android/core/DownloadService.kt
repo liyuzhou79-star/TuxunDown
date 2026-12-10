@@ -2118,6 +2118,16 @@ class DownloadService : Service() {
      */
     private fun runCompletionAction(task: TaskRecord) {
         if (!DownloadCenter.autoInstallApk && !DownloadCenter.autoOpenFile) return
+        // v9.2.0 (audit round 76, Step B): a verify that came
+        // back MISMATCHED blocks the auto-action, the same rule
+        // that already keeps a mismatched file from being
+        // unpacked — the bytes may be damaged or the wrong file,
+        // so no viewer and no installer gets them unasked. The
+        // card's manual 打开 / 安装 stays the user's own call.
+        if (!FinalizeGate.mayRunCompletionAction(task.checksumState)) {
+            task.note += "（校验没对上，没有自动打开；确认文件没问题后，可在卡片上手动打开。）"
+            return
+        }
         val uriText = task.savedUri
         if (uriText.isBlank()) return
         val name = task.savedName.ifBlank { task.fileName }

@@ -1,5 +1,6 @@
 package com.tuxundown.android
 
+import com.tuxundown.android.core.Checksum
 import com.tuxundown.android.core.FinalizeGate
 import com.tuxundown.android.core.TaskRecord
 import com.tuxundown.android.core.TaskStatus
@@ -159,6 +160,32 @@ class FinalizeGateTest {
             "a delete that landed during finalize silences the " +
                 "completion notification / stats / feedback / auto-action",
             FinalizeGate.mayFireCompletionSideEffects(recordExists = false),
+        )
+    }
+
+    @Test
+    fun mismatchedChecksumBlocksTheCompletionAutoAction() {
+        // v9.2.0 (audit round 76, Step B): a verify that came
+        // back MISMATCHED must not auto-open / auto-install —
+        // the same rule that already keeps a mismatched file
+        // from being unpacked.
+        assertFalse(
+            "a mismatched file must never be handed to a viewer " +
+                "or the installer unasked",
+            FinalizeGate.mayRunCompletionAction(Checksum.STATE_MISMATCHED),
+        )
+    }
+
+    @Test
+    fun matchedOrUnverifiedChecksumAllowsTheCompletionAutoAction() {
+        // Only a recorded mismatch blocks: a match allows it,
+        // and a verify that never ran (switch off / no hash
+        // attached) does not gate silently either.
+        assertTrue(
+            FinalizeGate.mayRunCompletionAction(Checksum.STATE_MATCHED),
+        )
+        assertTrue(
+            FinalizeGate.mayRunCompletionAction(Checksum.STATE_NONE),
         )
     }
 }
