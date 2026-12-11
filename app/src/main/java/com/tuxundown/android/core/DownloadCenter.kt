@@ -63,13 +63,15 @@ object DownloadCenter {
      * v7.8 (Step A): tail duplication (see TailRace) — in the
      * endgame, the last unsplittable span is fetched by two
      * connections at once and the first finisher wins. Default
-     * OFF: the first-finisher-wins accounting is unit-pinned,
-     * but the live wiring has no real-device run yet, so the
-     * user opts in explicitly. Duplicate bytes are booked
-     * separately and never inflate speed or progress either way.
+     * ON since v9.4.0 (Step B): the first-finisher-wins
+     * accounting is unit-pinned, the switch stays in settings
+     * for anyone who wants it off, and the tail is where a
+     * second connection actually helps. Duplicate bytes are
+     * booked separately and never inflate speed or progress
+     * either way.
      */
     var tailRaceEnabled: Boolean
-        get() = pBool("tailRaceEnabled", false)
+        get() = pBool("tailRaceEnabled", true)
         set(v) { prefs().edit().putBoolean("tailRaceEnabled", v).apply() }
 
     /**
@@ -2093,6 +2095,22 @@ object DownloadCenter {
         refreshWidget()
         refreshScheduleAlarm()
         return true
+    }
+
+    /** v9.4.0 (Step B): re-run the finalize lane for a DONE task
+     *  whose finalize failed (TaskRecord.finalizeFailed — see
+     *  DownloadService.ACTION_RETRY_FINALIZE). This only kicks
+     *  the service with the action; the service itself guards
+     *  the state (DONE + blank savedUri) and runs the lane
+     *  through the rescue's claim + submit discipline. Never a
+     *  fresh download: the bytes are already all here. */
+    fun retryFinalize(task: TaskRecord) {
+        val ctx = appContext!!
+        val intent = Intent(ctx, DownloadService::class.java).apply {
+            action = DownloadService.ACTION_RETRY_FINALIZE
+            putExtra(DownloadService.EXTRA_TASK_ID, task.id)
+        }
+        ContextCompat.startForegroundService(ctx, intent)
     }
 
     /**

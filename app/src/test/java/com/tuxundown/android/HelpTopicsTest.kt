@@ -14,8 +14,8 @@ import org.junit.Test
 class HelpTopicsTest {
 
     @Test
-    fun has46Topics() {
-        assertEquals(46, HelpTopics.topics.size)
+    fun has47Topics() {
+        assertEquals(47, HelpTopics.topics.size)
     }
 
     @Test
@@ -53,6 +53,7 @@ class HelpTopicsTest {
             "删掉一条任务记录后，通知和小部件会马上跟着变吗？",
             "导入备份后，统计和学习数据还在吗？",
             "下完能自动打开吗？",
+            "点「安装」没反应，先看哪两处？",
             "有哪些已知的限制？",
         )
         for (title in expected) {

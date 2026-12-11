@@ -24,31 +24,40 @@ import org.junit.Test
  * verdict, the test is the receipt.
  *
  * Engine constants cited (DownloadEngine.kt): MIN_SPLIT =
- * 128 KB (:3955), MAX_THREADS = 128 (:3945).
+ * 64 KB (:3955, halved 128 KB -> 64 KB in v9.4.0 Step B),
+ * MAX_THREADS = 128 (:3945).
  */
 class SpeedEndgameProbeTest {
 
     /** DownloadEngine.MIN_SPLIT (the real engine is Android-heavy;
      *  the harness stub only carries MAX_THREADS, so the literal
      *  is pinned here with its source line). */
-    private val minSplit = 128L * 1024
+    private val minSplit = 64L * 1024
 
     private fun range(index: Int, pos: Long, end: Long) = Endgame.Range(index, pos, end)
 
-    // ---- (1) 收尾：最后 <= 128 KB 的慢块没有任何帮手 ----
+    // ---- (1) 收尾：最后 <= 64 KB 的慢块没有任何帮手 ----
 
     @Test
     fun tailAtOrBelowMinSplitGetsNoSplitAndNoRaceWhenSwitchOff() {
         // Largest remainder exactly MIN_SPLIT, and below it:
         // planSplit refuses both (Endgame.kt planSplit floor).
         val atFloor = listOf(range(0, 0, minSplit))
-        val belowFloor = listOf(range(0, 0, 64L * 1024))
+        val belowFloor = listOf(range(0, 0, 32L * 1024))
         assertNull(Endgame.planSplit(atFloor, idleWorkers = 120, minSplit))
         assertNull(Endgame.planSplit(belowFloor, idleWorkers = 120, minSplit))
-        // The race would take the 128 KB span (TailRace.shouldRace:
+        // v9.4.0 (Step B): the floor halved 128 KB -> 64 KB,
+        // so a 100 KB remainder that used to be unsplittable
+        // now splits — only <= 64 KB is still unhelpable by
+        // splitting (the race below is its only helper).
+        val split = Endgame.planSplit(listOf(range(0, 0, 100_000)), 1, minSplit)!!
+        assertEquals(listOf(50_000L), split.cuts)
+        // The race would take the 64 KB span (TailRace.shouldRace:
         // remaining in [MIN_RACE_BYTES, minSplit], budget fits) —
         // but the user switch is OFF, so the engine never asks
         // (DownloadEngine.startRace :1931 returns null first).
+        // (Default ON since v9.4.0 Step B; the OFF shape is
+        // still pinned here as the switch-off composition.)
         assertTrue(
             TailRace.shouldRace(
                 enabled = true, totalSize = 1L * 1024 * 1024 * 1024,
@@ -82,16 +91,34 @@ class SpeedEndgameProbeTest {
     }
 
     @Test
-    fun scalerActivelyShrinksOnAFlatEndgameLine() {
-        // Steady state, no fresh chunks left (canGrow = false):
-        // the speed line goes flat because workers keep exiting,
-        // and the scaler reads that flat line as "too many
-        // connections" and sheds the target 128 -> 96 — the
-        // feedback loop behind the count falling faster than the
-        // chunk supply alone would force (ThreadScaler flat
-        // shrink: FLAT_EVALS_TO_SHRINK = 3, step target * 3 / 4).
+    fun endgameFlatLineDoesNotShrinkTarget() {
+        // v9.4.0 (Step B): the endgame freeze — steady state,
+        // no fresh chunks left (canGrow = false, endgame =
+        // true): the speed line goes flat because workers keep
+        // exiting, and the scaler must NOT read that flat line
+        // as "too many connections" any more. Six flat evals
+        // leave the target at 128 (ThreadScaler.onEval's
+        // endgame parameter; the engine passes endgame =
+        // !chunksLeft from the sampler).
         val s = ThreadScaler(128, probing = false)
-        val seen = (1..6).map { s.onEval(100, canGrow = false, active = true) }
+        val seen = (1..6).map {
+            s.onEval(100, canGrow = false, active = true, endgame = true)
+        }
+        assertEquals(listOf(128, 128, 128, 128, 128, 128), seen)
+    }
+
+    @Test
+    fun midDownloadFlatLineStillShrinksTarget() {
+        // The control for the freeze above: the SAME flat line
+        // mid-download (fresh chunks still coming, endgame =
+        // false) still sheds the target 128 -> 96 — the freeze
+        // is endgame-only, not a blanket removal of the flat
+        // shrink (ThreadScaler flat shrink:
+        // FLAT_EVALS_TO_SHRINK = 3, step target * 3 / 4).
+        val s = ThreadScaler(128, probing = false)
+        val seen = (1..6).map {
+            s.onEval(100, canGrow = true, active = true, endgame = false)
+        }
         assertEquals(96, seen.last())
         assertTrue(seen.any { it < 128 })
     }

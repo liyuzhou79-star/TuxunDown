@@ -76,6 +76,16 @@ class TaskRecord(
     var savedUri: String = "",
     /** Display name of the exported file (real file name, not the internal id). */
     var savedName: String = "",
+    /** v9.4.0 (Step B): the finalize lane (rename / verify /
+     *  extract) FAILED after the bytes were fully downloaded —
+     *  the task is DONE with a blank savedUri, but unlike a
+     *  still-running finalize it will never finish on its own.
+     *  The card shows 「收尾失败」 with a 「重试收尾」 button
+     *  instead of a permanent 「正在收尾…」. Cleared when a
+     *  finalize (re-)run starts; set again by the lane's catch
+     *  if it fails again. Records written before v9.4.0 parse
+     *  as false = no recorded failure. */
+    var finalizeFailed: Boolean = false,
     /**
      * Uri of the in-progress ".part" file in the PUBLIC download
      * folder (v1.2: downloads are written there directly, never
@@ -882,6 +892,7 @@ class TaskStore(context: Context) {
                 o.put("createdAt", t.createdAt)
                 o.put("savedUri", t.savedUri)
                 o.put("savedName", t.savedName)
+                o.put("finalizeFailed", t.finalizeFailed)
                 // v7.2 (audit round 57): in the EXPORT branch
                 // (stripSensitiveHeaders) targetUri is dropped —
                 // a SAF content Uri's document id encodes a local
@@ -991,6 +1002,7 @@ class TaskStore(context: Context) {
                         createdAt = o.optLong("createdAt", 0),
                         savedUri = o.optString("savedUri"),
                         savedName = o.optString("savedName"),
+                        finalizeFailed = o.optBoolean("finalizeFailed", false),
                         targetUri = o.optString("targetUri"),
                         etag = o.optString("etag"),
                         lastModified = o.optString("lastModified"),

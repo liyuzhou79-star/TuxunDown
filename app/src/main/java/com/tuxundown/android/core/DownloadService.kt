@@ -667,6 +667,27 @@ class DownloadService : Service() {
                     DownloadCenter.enqueue(t)
                 }
             }
+            // v9.4.0 (Step B): the card's 「重试收尾」 button.
+            // Only a DONE task with no savedUri qualifies — a
+            // finished task, a gone record, or a retry that
+            // lands while the lane is already running (the
+            // every-start rescue above may already have taken
+            // it) is a silent no-op, like pause/cancel above.
+            // The failure mark clears at once so the card reads
+            // 「正在收尾…」 while the lane re-runs; a fresh
+            // failure re-marks it (finalizeFinished's catch).
+            ACTION_RETRY_FINALIZE -> intent.getStringExtra(EXTRA_TASK_ID)?.let { id ->
+                val t = DownloadCenter.store.byId(id)
+                if (t != null && t.status == TaskStatus.DONE && t.savedUri.isBlank()) {
+                    t.finalizeFailed = false
+                    DownloadCenter.store.save()
+                    if (DownloadCenter.claimEngine(t.id)) {
+                        if (!submitFinalize(t)) {
+                            DownloadCenter.releaseEngine(t.id)
+                        }
+                    }
+                }
+            }
             ACTION_CANCEL -> intent.getStringExtra(EXTRA_TASK_ID)?.let { id ->
                 val t = DownloadCenter.store.byId(id)
                 if (t != null) {
@@ -1787,6 +1808,10 @@ class DownloadService : Service() {
         task.targetUri = ""
         task.savedUri = ""
         task.savedName = ""
+        // v9.4.0 (Step B): a fresh download gets a fresh
+        // finalize — yesterday's failure mark must not leak
+        // into it (same reset family as savedUri above).
+        task.finalizeFailed = false
         task.speedBps = 0
         task.elapsedMs = 0
         task.finishedAt = 0
@@ -1975,6 +2000,12 @@ class DownloadService : Service() {
         val store = DownloadCenter.store
         try {
             val displayName = PublicStorage.finalizeTarget(this, task)
+            // v9.4.0 (Step B): a finalize (re-)run that got this
+            // far clears the failure mark — the card goes back
+            // to the ordinary finished presentation once
+            // savedUri lands below; the lane's catch re-marks
+            // it if this run still fails.
+            task.finalizeFailed = false
             // v4.4 milestone: the record was deleted while the
             // rename ran (DONE-card semantics — the renamed file
             // stays, as it should). Nothing remains to verify,
@@ -2088,6 +2119,7 @@ class DownloadService : Service() {
             // HERE, outside the engine — record its structured
             // verdict at the same time, like the engine does.
             task.failureKind = FailureKind.TARGET_GONE
+            task.finalizeFailed = false
             task.note = ""
             // v6.8: the finalize path's own final failure — the
             // transfer reported DONE, so no engine retry loop
@@ -2097,8 +2129,19 @@ class DownloadService : Service() {
             notifyFailure(task)
             notifyAggregate()
         } catch (e: Exception) {
-            task.note = "下载完成，但改名失败（${Errors.human(e)}），" +
-                "文件在下载目录里，名字带 .part 后缀，去掉后缀即可使用。"
+            // v9.4.0 (Step B): this used to leave the task DONE
+            // with a blank savedUri and only a note — the card
+            // read 「正在收尾…」 forever with its open / share /
+            // install buttons greyed out and no way back. Now
+            // the failure is a recorded, recoverable state: the
+            // card shows 「收尾失败」 with a 「重试收尾」 button
+            // (ACTION_RETRY_FINALIZE), and the next service
+            // start rescues it the same way (see
+            // rescueOrphanedFinalizes — the .part is still
+            // there, so the re-run has something to rename).
+            task.finalizeFailed = true
+            task.note = "下载完成，但收尾失败（${Errors.human(e)}），" +
+                "文件在下载目录里，名字带 .part 后缀；点卡片上的「重试收尾」可再试一次。"
             notifyAggregate()
         }
         store.saveNow()
@@ -2648,6 +2691,13 @@ class DownloadService : Service() {
         // code 3 in actionPendingIntent — 1 pause / 2 cancel /
         // 101 / 102 completion actions are the codes in use).
         const val ACTION_RETRY = "com.tuxundown.android.action.RETRY_TASK"
+        // v9.4.0 (Step B): the card's 「重试收尾」 button for a
+        // DONE task whose finalize failed (see finalizeFinished's
+        // catch and TaskRecord.finalizeFailed). Re-runs the
+        // finalize lane through the same claim + submit
+        // discipline as the orphaned-finalize rescue — never a
+        // fresh download: the bytes are already all here.
+        const val ACTION_RETRY_FINALIZE = "com.tuxundown.android.action.RETRY_FINALIZE"
 
         /** v2.5: recent completions, for the merge window (see
          *  CompletionMerge). Guarded by [completionLock].

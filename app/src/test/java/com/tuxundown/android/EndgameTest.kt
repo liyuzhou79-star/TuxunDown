@@ -112,26 +112,27 @@ class EndgameTest {
     }
 
     // ---- v7.7 (Step B3): finer tail granularity ----
+    // v9.4.0 (Step B): finer still — 128 KB -> 64 KB.
 
     @Test
-    fun engineMinSplitIs128KbAndSplitsWhat256KbCouldNot() {
-        assertEquals(128L * 1024, DownloadEngine.MIN_SPLIT)
+    fun engineMinSplitIs64KbAndSplitsWhat128KbCouldNot() {
+        assertEquals(64L * 1024, DownloadEngine.MIN_SPLIT)
         val finer = DownloadEngine.MIN_SPLIT
-        // A 200 KB remainder: below the old 256 KB floor (no
+        // A 100 KB remainder: below the old 128 KB floor (no
         // split then), above the new one — it splits, and its
-        // two 100 KB pieces respect the new 64 KB piece floor.
-        assertNull(Endgame.planSplit(listOf(range(0, 0, 200_000)), 1, minSplit))
-        val split = Endgame.planSplit(listOf(range(0, 0, 200_000)), 1, finer)!!
-        assertEquals(listOf(100_000L), split.cuts)
+        // two 50 KB pieces respect the new 32 KB piece floor.
+        assertNull(Endgame.planSplit(listOf(range(0, 0, 100_000)), 1, 128L * 1024))
+        val split = Endgame.planSplit(listOf(range(0, 0, 100_000)), 1, finer)!!
+        assertEquals(listOf(50_000L), split.cuts)
         // At/below the new floor nothing splits, as before.
         assertNull(Endgame.planSplit(listOf(range(0, 0, finer)), 4, finer))
         assertNull(Endgame.planSplit(listOf(range(0, 0, finer - 1)), 4, finer))
-        // Pieces never go below half the floor (64 KB): a
-        // 150 KB remainder with many idle workers still cuts
-        // into just two pieces of 75 KB.
+        // Pieces never go below half the floor (32 KB): a
+        // 150 KB remainder with many idle workers cuts into
+        // four pieces of 37.5 KB (three cuts).
         val capped = Endgame.planSplit(listOf(range(0, 0, 150_000)), 8, finer)!!
-        assertEquals(1, capped.cuts.size)
-        assertEquals(75_000L, capped.cuts[0])
+        assertEquals(3, capped.cuts.size)
+        assertEquals(listOf(37_500L, 75_000L, 112_500L), capped.cuts)
     }
 
     @Test

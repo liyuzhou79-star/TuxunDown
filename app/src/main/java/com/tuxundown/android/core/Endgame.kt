@@ -83,9 +83,10 @@ package com.tuxundown.android.core
  * v7.8 (Step A) update: that rework has landed — see TailRace
  * for the first-finisher-wins ledger (max口径 crediting, loser
  * bytes booked as duplicate traffic, prompt loser cancel) and
- * DownloadEngine.startRace for the wiring. It ships behind a
- * user switch, default OFF, until a real-device run verifies
- * the live wiring.
+ * DownloadEngine.startRace for the wiring. It shipped behind a
+ * user switch, default OFF, until v9.4.0 (Step B) flipped the
+ * default ON: the accounting is unit-pinned and the switch
+ * stays in settings for anyone who wants it off.
  */
 object Endgame {
 

@@ -118,11 +118,12 @@ class DownloadEngine(
      *  are never resized mid-run, whatever happens later. */
     private val memoryTier: MemoryTier = MemoryTier.STANDARD,
     /** v7.8 (Step A): tail duplication switch, read once per run
-     *  from DownloadCenter by the service. Default OFF (see
-     *  TailRace for the accounting that makes it honest, and the
-     *  v7.8 Step A checkpoint note for the default-off verdict).
-     *  Segmented HTTP path only — HLS and FTP never read this. */
-    private val tailRaceEnabled: Boolean = false,
+     *  from DownloadCenter by the service. Default ON since
+     *  v9.4.0 (Step B): the accounting is unit-pinned and the
+     *  switch stays user-reversible in settings; the tail is
+     *  where a second connection actually helps. Segmented
+     *  HTTP path only — HLS and FTP never read this. */
+    private val tailRaceEnabled: Boolean = true,
 ) {
     /** v5.1: the run's frozen budget table (see MemoryTiers). */
     private val tierBudget: MemoryTiers.Budget = MemoryTiers.budgetFor(memoryTier)
@@ -1264,7 +1265,17 @@ class DownloadEngine(
                             val chunksLeft = nextChunk.get() < count
                             val anyWork = chunksLeft ||
                                 synchronized(activeLock) { active.isNotEmpty() }
-                            val newTarget = sc.onEval(task.speedBps, chunksLeft, anyWork)
+                            // v9.4.0 (Step B): the endgame freeze —
+                            // no fresh chunks left means the tail
+                            // phase (splits / tail races only), so
+                            // the scaler must not read the flat
+                            // tail line as over-connection and
+                            // shrink the target (see ThreadScaler
+                            // .onEval's endgame parameter).
+                            val newTarget = sc.onEval(
+                                task.speedBps, chunksLeft, anyWork,
+                                endgame = !chunksLeft,
+                            )
                             // The ladder just settled at a low count:
                             // more threads stopped helping (the honest
                             // per-IP-throttling note, as before v2.3).
@@ -3951,8 +3962,12 @@ class DownloadEngine(
         /** v2.2: smallest in-flight remainder worth splitting.
          *  v7.7 (Step B3): halved 256 KB -> 128 KB (so the
          *  smallest tail piece halves to 64 KB — see Endgame)
-         *  so the tail can be cut finer for idle workers. */
-        const val MIN_SPLIT = 128L * 1024
+         *  so the tail can be cut finer for idle workers.
+         *  v9.4.0 (Step B): halved again 128 KB -> 64 KB (so
+         *  the smallest tail piece halves to 32 KB): the last
+         *  <= 128 KB slow span used to be unhelpable, now only
+         *  <= 64 KB is. */
+        const val MIN_SPLIT = 64L * 1024
         const val BUFFER_SIZE = 128 * 1024
         /** v1.7: was 6 — long CDN redirect chains hit it; loops are
          *  detected separately, so a higher budget is safe. */

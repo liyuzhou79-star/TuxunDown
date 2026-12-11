@@ -1915,6 +1915,17 @@ fun DownApp() {
             }
     }
 
+    /** v9.4.0 (Step B): the card's 「重试收尾」 button — a DONE
+     *  task whose finalize failed gets a second finalize run
+     *  instead of sitting on 「正在收尾…」 forever (see
+     *  DownloadCenter.retryFinalize). The service clears the
+     *  failure mark when the lane takes it; a fresh failure
+     *  re-marks it, so the button stays until it works. */
+    fun retryFinalize(task: TaskRecord) {
+        DownloadCenter.retryFinalize(task)
+        Toast.makeText(context, "正在重试收尾…", Toast.LENGTH_SHORT).show()
+    }
+
     fun shareFile(task: TaskRecord) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "*/*"
@@ -1924,7 +1935,13 @@ fun DownApp() {
             intent.putExtra(Intent.EXTRA_STREAM, Uri.parse(task.savedUri))
         } else {
             val f: File = store.fileOf(task)
-            if (!f.exists()) return
+            if (!f.exists()) {
+                // v9.4.0 (Step B): this used to return silently —
+                // the same quiet hole openFile / installApk
+                // already close with a toast next door.
+                Toast.makeText(context, "文件不存在", Toast.LENGTH_SHORT).show()
+                return
+            }
             val uri = FileProvider.getUriForFile(context, "com.tuxundown.android.files", f)
             intent.putExtra(Intent.EXTRA_STREAM, uri)
         }
@@ -2041,10 +2058,24 @@ fun DownApp() {
                 }
             },
             onPause = { DownloadCenter.pauseTask(task) },
-            onResume = { DownloadCenter.enqueue(task) },
+            // v9.4.0 (Step B): enqueue's Boolean used to be
+            // dropped here — an illegal transfer (a card whose
+            // state flipped between render and tap) queued
+            // nothing and said nothing. A false with the task
+            // still QUEUED is the honest wifi-only wait (its
+            // note already explains), so only the other false
+            // gets a toast.
+            onResume = {
+                if (!DownloadCenter.enqueue(task) &&
+                    task.status != TaskStatus.QUEUED
+                ) {
+                    Toast.makeText(context, "这个任务现在不能继续", Toast.LENGTH_SHORT).show()
+                }
+            },
             onOpen = { openFile(task) },
             onInstall = { installApk(task) },
             onShare = { shareFile(task) },
+            onRetryFinalize = { retryFinalize(task) },
             onDelete = { deleteTask(task) },
             onSwipeDelete = { swipeDeleteTask = task },
             onJumpQueue = {
@@ -2081,6 +2112,15 @@ fun DownApp() {
                         store.saveNow()
                         if (verdict.isNotBlank()) {
                             Toast.makeText(context, verdict, Toast.LENGTH_LONG).show()
+                        } else {
+                            // v9.4.0 (Step B): a thrown verify
+                            // used to leave only the first
+                            // 「开始校验…」 toast standing, as if
+                            // nothing had happened. The button
+                            // only shows with a hash attached, so
+                            // a blank verdict here is a failed
+                            // verify, never "nothing to check".
+                            Toast.makeText(context, "校验没能完成，请重试", Toast.LENGTH_LONG).show()
                         }
                     }
                 }.start()
@@ -8384,7 +8424,8 @@ fun SettingsScreen(
                         Text(
                             "下载快结束、最后一小段没法再切分时，用两条连接同时下这一段，" +
                                 "先下完的算数，另一条立即停下。重复下到的流量单独记账，" +
-                                "不会算进下载进度和速度里。默认关闭，确认下载稳定后再打开。",
+                                "不会算进下载进度和速度里。默认开启；收尾时空闲连接会帮跑最慢的那块，" +
+                                "可能多用一点流量 / 电量。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -10219,6 +10260,11 @@ fun TaskCard(
     onOpen: () -> Unit,
     onInstall: () -> Unit,
     onShare: () -> Unit,
+    // v9.4.0 (Step B): the retry-finalize tap for a DONE task
+    // whose finalize failed — default no-op so older call
+    // shapes keep compiling; the TaskCardFor wiring below
+    // passes the real handler.
+    onRetryFinalize: () -> Unit = {},
     onDelete: () -> Unit,
     onSwipeDelete: () -> Unit,
     onJumpQueue: () -> Unit,
@@ -10564,7 +10610,15 @@ fun TaskCard(
                         // v7.5: in the finalize window the word
                         // is 正在收尾…, never 已完成 — the file
                         // is not under its final name yet.
-                        TaskStatus.DONE -> if (finalizing) "正在收尾…" else "已完成"
+                        // v9.4.0 (Step B): a finalize that
+                        // FAILED is not "still finalizing" — the
+                        // lane is done and will never finish on
+                        // its own, so the card says so and offers
+                        // the retry below instead of a permanent
+                        // 正在收尾….
+                        TaskStatus.DONE -> if (finalizing) {
+                            if (task.finalizeFailed) "收尾失败" else "正在收尾…"
+                        } else "已完成"
                         TaskStatus.FAILED -> "下载失败"
                     }
                     Text(
@@ -11505,6 +11559,17 @@ fun TaskCard(
                     // buttons live in the "更多操作" capsule now
                     // (see above) — moved, not deleted.
                     if (task.status == TaskStatus.DONE) {
+                        // v9.4.0 (Step B): the recoverable end of
+                        // a failed finalize — the bytes are all
+                        // here, only the rename / verify / extract
+                        // step failed, so the way back is a second
+                        // finalize run, not a re-download. Shown
+                        // only while the failure mark stands; a
+                        // retry in flight clears it (see
+                        // DownloadService.ACTION_RETRY_FINALIZE).
+                        if (finalizing && task.finalizeFailed) {
+                            CompactActionButton("重试收尾", onRetryFinalize, filled = true)
+                        }
                         // v9.3.0 Step C: 「再下一次」 lives in the
                         // "更多操作" capsule now — moved, not deleted.
                         // ---- quick actions (v1.4 item 9) ----
@@ -11624,7 +11689,15 @@ fun TaskCard(
                 if (task.status == TaskStatus.DONE && finalizing) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "正在收尾（校验、改名或解压），完成后就能打开、分享或安装。",
+                        // v9.4.0 (Step B): a failed finalize gets
+                        // its own wording — the note on the card
+                        // already carries the detail; this line
+                        // says what the button above does.
+                        if (task.finalizeFailed) {
+                            "收尾失败：文件已经下完了，只是最后改名 / 校验 / 解压那一步没成，点「重试收尾」可再试一次。"
+                        } else {
+                            "正在收尾（校验、改名或解压），完成后就能打开、分享或安装。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -80,10 +80,17 @@ class ThreadScaler(
      * One evaluation. [speedBps] is the sampler's current smoothed
      * speed; [canGrow] is false when no fresh chunks remain (the
      * endgame cannot use more workers on new chunks); [active] is
-     * false when no work remains at all. Returns the (possibly
-     * unchanged) target.
+     * false when no work remains at all. [endgame] is true once
+     * the run is in its tail phase (no fresh chunks, only splits
+     * / tail races left): the flat line there is the work running
+     * out, not "too many connections", so the flat-shrink that
+     * would otherwise read it that way and shed the target is
+     * frozen — the target holds while the tail drains. A
+     * genuinely declining line still shrinks: only the flat
+     * verdict is frozen, never the decline one.
+     * Returns the (possibly unchanged) target.
      */
-    fun onEval(speedBps: Long, canGrow: Boolean, active: Boolean): Int {
+    fun onEval(speedBps: Long, canGrow: Boolean, active: Boolean, endgame: Boolean = false): Int {
         if (!active) return target
         evalsSinceChange++
         if (speedBps <= 0L) {
@@ -174,10 +181,14 @@ class ThreadScaler(
 
         // Shrink signal B: the line has been flat — the current
         // count is more than the server/network rewards.
+        // v9.4.0 (Step B): frozen in the endgame — a flat tail
+        // line is the work running out, not over-connection,
+        // and shrinking on it only feeds the feedback loop
+        // (Step A probe: 128 -> 96 on a flat tail line).
         val flat = lastSpeed > 0 &&
             speedBps * 100 >= lastSpeed * FLAT_LOW_PCT &&
             speedBps * 100 <= lastSpeed * FLAT_HIGH_PCT
-        flatEvals = if (flat) flatEvals + 1 else 0
+        flatEvals = if (flat && !endgame) flatEvals + 1 else 0
 
         if ((pendingShrink >= CONFIRMATIONS || flatEvals >= FLAT_EVALS_TO_SHRINK) &&
             evalsSinceChange >= MIN_EVALS_BETWEEN_CHANGES && target > floorLimit
