@@ -970,7 +970,7 @@ fun DownApp() {
     val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "9.7.0"
+        }.getOrNull() ?: "9.8.0"
     }
     var showGuide by remember {
         // v2.2 safe mode: after 2+ consecutive crashes, first-
@@ -9852,9 +9852,9 @@ fun GuideOverlay(version: String, onDone: () -> Unit) {
             "在服务器按单条连接限速时，速度可以达到浏览器单线程的数倍乃至十几倍。" +
             "免费开源，没有广告，不用注册账号。",
         "本版更新（v$version）" to
-            "· 连接少折腾，下载更顺：系统默认每个网站只留 5 条闲置连接，可下载时最多开 128 条——一批分块同时下完，多出来的连接就被关掉，下一块又要重新握手、重新慢启动。这一版把闲置连接的保留数抬到和连接上限一致，下完的连接留着给下一块直接用；暂停几分钟再继续、连接数缩了再涨，也不用从头握手。\n" +
-            "· 带跳转的链接也一样：以前每个分块都要为跳转那一跳重新建连接，现在跳转的小回应读完就把连接留着复用。\n" +
-            "· 同时打开的连接数没有变多，开局还是渐进放行，不会给服务器添堵；中段速度瓶颈仍在网速和服务器，这一版不承诺变快，省的是反复握手的时间。\n" +
+            "· 带跳转的链接只跳一次：很多链接打开先跳到另一个地址才下文件，以前每个分块都要重新走一遍跳转链，一个大文件上千块就是上千次多余的往返，还可能把跳转的服务器敲到限流。这一版开始时跳一次、记住最终地址，之后每一块都直达。\n" +
+            "· 记着的地址不会过期翻车：最多记 5 分钟、只记本次下载，到期或失效会自动重新跳一次拿新的；遇到一次性的最终地址，会自动停用直达、退回一块一块跳转的老办法，照样下得完。\n" +
+            "· 同时打开的连接数没有变多，开局还是渐进放行，不会给服务器添堵；中段速度瓶颈仍在网速和服务器，这一版不承诺变快，省的是每块的跳转往返。\n" +
             "· 升级方式不变：签名和以前一致，直接覆盖安装，任务记录都保留；没有新增权限，也没有新增第三方组件",
         "核心用法" to
             "点「新建下载」，把链接粘进来就行：\n" +
@@ -10403,7 +10403,7 @@ fun TaskCard(
         val version = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .versionName
-        }.getOrNull() ?: "9.7.0"
+        }.getOrNull() ?: "9.8.0"
         val cm = ctx.getSystemService(
             android.content.Context.CLIPBOARD_SERVICE,
         ) as android.content.ClipboardManager

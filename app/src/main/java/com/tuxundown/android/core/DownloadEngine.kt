@@ -186,6 +186,13 @@ class DownloadEngine(
      */
     private val inFlight = InFlightConnections()
 
+    /** v9.8.0: where each source's redirect chain landed this
+     *  run, so chunk requests go straight to the final address
+     *  instead of re-walking the chain per chunk (see
+     *  RedirectCache for the TTL / burn-guard bounds). One engine
+     *  serves one run, so the cache never outlives it. */
+    private val redirectCache = RedirectCache()
+
     /**
      * v6.6 (audit round 51): cut every connection this run has
      * in flight — the service calls this when the tracked
@@ -780,14 +787,31 @@ class DownloadEngine(
      */
     private fun openFollowingRedirects(
         startUrl: String,
+        useRedirectCache: Boolean = false,
         apply: (HttpURLConnection) -> Unit,
     ): HttpURLConnection {
-        var current = startUrl
+        // v9.8.0: opted-in callers (probe / resume revalidation /
+        // mirror probe / chunk requests — the Range paths that
+        // ask the same source again and again) start from the
+        // final address this source's chain landed on earlier in
+        // the run, skipping the per-chunk redirect round trips.
+        // Everyone else (HLS playlists and segments, whose
+        // addresses differ per segment; the single-stream whole
+        // file; text fetches; warmup) walks the chain as before.
+        val cachedFinal = if (useRedirectCache) {
+            redirectCache.cachedFinal(startUrl, System.currentTimeMillis())
+        } else {
+            null
+        }
+        val usedCache = cachedFinal != null
+        var current = cachedFinal ?: startUrl
+        var hops = 0
         // v1.7 compat: detect redirect LOOPS (the same URL twice)
         // instead of burning the whole hop budget on them.
         val visited = mutableSetOf<String>()
         repeat(MAX_REDIRECTS + 1) {
             if (!visited.add(current)) {
+                if (usedCache) redirectCache.recordFailure(startUrl)
                 throw IllegalStateException("服务器跳转成了一个圈（来回跳），已停下")
             }
             val hopUrl = URL(current)
@@ -867,6 +891,11 @@ class DownloadEngine(
             val code = try {
                 c.responseCode
             } catch (e: java.io.IOException) {
+                // v9.8.0: the cached final address could not even
+                // be reached — drop it so the retry re-walks the
+                // chain (the burn guard inside decides whether
+                // this source may be cached again this run).
+                if (usedCache) redirectCache.recordFailure(startUrl)
                 dropConnection(c)
                 if (proxySettings.active) {
                     throw IllegalStateException(
@@ -878,9 +907,11 @@ class DownloadEngine(
             if (code in 301..303 || code == 307 || code == 308) {
                 val loc = c.getHeaderField("Location")
                 if (loc.isNullOrBlank()) {
+                    if (usedCache) redirectCache.recordFailure(startUrl)
                     dropConnection(c)
                     throw IllegalStateException("服务器跳转但没给新地址，已停下")
                 }
+                hops++
                 // v9.7.0: a redirect hop whose declared body is
                 // tiny is drained back into the keep-alive pool
                 // (releaseConnection) instead of disconnect()ed
@@ -895,16 +926,42 @@ class DownloadEngine(
                     dropConnection(c)
                 }
                 current = runCatching { URL(URL(current), loc).toString() }
-                    .getOrElse { throw IllegalStateException("服务器给的跳转地址无效") }
+                    .getOrElse {
+                        if (usedCache) redirectCache.recordFailure(startUrl)
+                        throw IllegalStateException("服务器给的跳转地址无效")
+                    }
                 return@repeat
+            }
+            // v9.8.0: settle the redirect cache on the landing.
+            // A 206 after real hops seeds/refreshes the entry; a
+            // 206 straight from the cached address proves it
+            // again; an HTTP error from the cached address drops
+            // it (expired signature — the retry re-walks). A 200
+            // or 3xx-odd landing records nothing either way.
+            if (useRedirectCache) {
+                when {
+                    code == HttpURLConnection.HTTP_PARTIAL && hops > 0 ->
+                        redirectCache.recordLanding(
+                            startUrl, current, hops, code,
+                            System.currentTimeMillis(),
+                        )
+                    code == HttpURLConnection.HTTP_PARTIAL && usedCache ->
+                        redirectCache.recordSuccess(startUrl)
+                    code >= 400 && usedCache ->
+                        redirectCache.recordFailure(startUrl)
+                }
             }
             return c
         }
+        if (usedCache) redirectCache.recordFailure(startUrl)
         throw IllegalStateException("跳转次数太多（超过 $MAX_REDIRECTS 次），已停下")
     }
 
     private fun probe() {
-        val c = openFollowingRedirects(task.url) {
+        // v9.8.0: the probe's landing seeds the redirect cache,
+        // so the first chunk wave already goes straight to the
+        // final address.
+        val c = openFollowingRedirects(task.url, useRedirectCache = true) {
             it.setRequestProperty("Range", "bytes=0-0")
         }
         val code = c.responseCode
@@ -982,7 +1039,9 @@ class DownloadEngine(
         if (!resuming) return
         if (task.etag.isBlank() && task.lastModified.isBlank()) return
         val c = runCatching {
-            openFollowingRedirects(task.url) { it.setRequestProperty("Range", "bytes=0-0") }
+            openFollowingRedirects(task.url, useRedirectCache = true) {
+                it.setRequestProperty("Range", "bytes=0-0")
+            }
         }.getOrNull() ?: return
         try {
             // v4.4 (audit round 29): a portal answers this
@@ -1621,7 +1680,11 @@ class DownloadEngine(
     /** Total size of [url] via a 1-byte Range probe; -1 if unknown. */
     private fun probeTotal(url: String): Long {
         val c = runCatching {
-            openFollowingRedirects(url) { it.setRequestProperty("Range", "bytes=0-0") }
+            // v9.8.0: mirror validation seeds that mirror's
+            // redirect-cache entry before its first chunk.
+            openFollowingRedirects(url, useRedirectCache = true) {
+                it.setRequestProperty("Range", "bytes=0-0")
+            }
         }.getOrNull() ?: return -1
         try {
             if (c.responseCode != HttpURLConnection.HTTP_PARTIAL) return -1
@@ -2212,7 +2275,7 @@ class DownloadEngine(
         val from = ac.pos
         val to = ac.end - 1
         if (from > to) return
-        val c = openFollowingRedirects(sourceUrl) {
+        val c = openFollowingRedirects(sourceUrl, useRedirectCache = true) {
             it.setRequestProperty("Range", "bytes=$from-$to")
         }
         ac.connection = c
