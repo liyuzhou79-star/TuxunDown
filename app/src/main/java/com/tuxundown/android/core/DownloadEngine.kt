@@ -268,6 +268,13 @@ class DownloadEngine(
         /** Live connection, so the sampler can evict a stalled worker. */
         @Volatile var connection: HttpURLConnection? = null
         @Volatile var lastAdvanceMs: Long = System.currentTimeMillis()
+        /** v9.9: trickle-eviction observation window (see
+         *  StallPolicy.shouldEvictTrickle). Reset at every
+         *  attempt start (downloadActive) and slid forward by
+         *  the sampler at every judgement, both under
+         *  activeLock so the sampler never reads a torn pair. */
+        @Volatile var windowStartMs: Long = System.currentTimeMillis()
+        @Volatile var windowStartPos: Long = start
         /** v7.8 (Step A): tail-race state (see TailRace). Null =
          *  not raced. [raceId] 0 = original part, 1 = shadow
          *  racer. [raceCancelled] is set on the loser the moment
@@ -323,6 +330,10 @@ class DownloadEngine(
          *  (see ActiveChunk.lastSpeedBps). */
         @Volatile var lastSpeedBps: Long = 0
         @Volatile var lastAdvanceMs: Long = System.currentTimeMillis()
+        /** v9.9: trickle-eviction window, the FTP counterpart
+         *  of ActiveChunk's (reset/slid under the parts lock). */
+        @Volatile var windowStartMs: Long = System.currentTimeMillis()
+        @Volatile var windowStartPos: Long = start
         /** The session currently transferring this part. */
         @Volatile var client: FtpClient? = null
     }
@@ -1272,7 +1283,28 @@ class DownloadEngine(
                     synchronized(activeLock) {
                         val activeCount = active.size
                         for (ac in active) {
-                            if (StallPolicy.shouldEvict(
+                            // v9.9: trickle layer (see
+                            // StallPolicy.shouldEvictTrickle) — a
+                            // part still leaking bytes far below
+                            // its fair share is evicted on the
+                            // window judgement; the window slides
+                            // at every due judgement either way.
+                            val windowAge = now - ac.windowStartMs
+                            val trickle = StallPolicy.shouldEvictTrickle(
+                                task.speedBps,
+                                activeCount,
+                                windowAge,
+                                ac.pos - ac.windowStartPos,
+                                ac.end - ac.pos,
+                            )
+                            if (StallPolicy.trickleWindowDue(
+                                    task.speedBps, windowAge
+                                )
+                            ) {
+                                ac.windowStartMs = now
+                                ac.windowStartPos = ac.pos
+                            }
+                            if (trickle || StallPolicy.shouldEvict(
                                     task.speedBps,
                                     now - ac.lastAdvanceMs,
                                     activeCount,
@@ -2095,6 +2127,12 @@ class DownloadEngine(
             attempt++
             if (attempt > 1) task.retryCount++ // v1.4 stats: chunk-level retries
             val attemptStartPos = ac.pos
+            // v9.9: a fresh attempt gets a fresh trickle window
+            // (handshake + slow start are not trickling).
+            synchronized(activeLock) {
+                ac.windowStartMs = System.currentTimeMillis()
+                ac.windowStartPos = ac.pos
+            }
             try {
                 // v4.6 (server profile): per-source byte
                 // accounting. The ledger is the part's pos
@@ -3605,17 +3643,40 @@ class DownloadEngine(
                 // HTTP path): the FTP action is closing the part's
                 // DATA socket — the worker wakes with an exception
                 // and retries the chunk from its current position.
-                for (p in snapshot) {
-                    if (StallPolicy.shouldEvict(
+                // v9.9: the trickle layer rides along, same
+                // verdicts as the HTTP sampler; verdicts and
+                // window slides happen under the parts lock, the
+                // abort itself after releasing it.
+                val trickleClients = ArrayList<FtpClient>()
+                synchronized(parts) {
+                    for (p in snapshot) {
+                        val windowAge = now - p.windowStartMs
+                        val trickle = StallPolicy.shouldEvictTrickle(
                             task.speedBps,
-                            now - p.lastAdvanceMs,
                             snapshot.size,
+                            windowAge,
+                            p.pos - p.windowStartPos,
+                            p.end - p.pos,
                         )
-                    ) {
-                        p.lastAdvanceMs = now // don't spam
-                        p.client?.abortTransfer()
+                        if (StallPolicy.trickleWindowDue(
+                                task.speedBps, windowAge
+                            )
+                        ) {
+                            p.windowStartMs = now
+                            p.windowStartPos = p.pos
+                        }
+                        if (trickle || StallPolicy.shouldEvict(
+                                task.speedBps,
+                                now - p.lastAdvanceMs,
+                                snapshot.size,
+                            )
+                        ) {
+                            p.lastAdvanceMs = now // don't spam
+                            p.client?.let { trickleClients.add(it) }
+                        }
                     }
                 }
+                for (c in trickleClients) c.abortTransfer()
                 lastBytes = bytes
                 lastTime = now
                 emitProgress()
@@ -3742,6 +3803,12 @@ class DownloadEngine(
                         attempt++
                         if (attempt > 1) task.retryCount++
                         val attemptStartPos = part.pos
+                        // v9.9: fresh trickle window per attempt,
+                        // same as the HTTP path.
+                        synchronized(parts) {
+                            part.windowStartMs = System.currentTimeMillis()
+                            part.windowStartPos = part.pos
+                        }
                         if (client == null) {
                             client = try {
                                 newFtpSession(ftp)

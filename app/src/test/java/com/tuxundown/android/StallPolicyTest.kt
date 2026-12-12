@@ -127,4 +127,138 @@ class StallPolicyTest {
         assertFalse(StallPolicy.shouldEvict(high, 0L, 4))
         assertFalse(StallPolicy.shouldEvict(high, -1_000L, 4))
     }
+
+    // ---------- v9.9 trickle eviction ----------
+    // Window judgement: rate below fair share / 8 over a due
+    // window evicts; equality, equal throttling, guards keep.
+
+    private val bigRemaining = 1024L * 1024
+
+    @Test
+    fun trickleWindowDueFollowsTheSamePatience() {
+        // High speed: 3 s patience, strict >.
+        assertFalse(StallPolicy.trickleWindowDue(high, 3_000L))
+        assertTrue(StallPolicy.trickleWindowDue(high, 3_001L))
+        // Low speed: 12 s patience.
+        assertFalse(StallPolicy.trickleWindowDue(low, 12_000L))
+        assertTrue(StallPolicy.trickleWindowDue(low, 12_001L))
+    }
+
+    @Test
+    fun slowNodeTricklerIsEvicted() {
+        // 40 MiB/s over 128 connections: fair share 320 KiB/s,
+        // line at 40 KiB/s. A part that brought 30 KiB in the
+        // 3 s window (10 KiB/s) is pinned to a slow node.
+        val speed = 40L * 1024 * 1024
+        assertTrue(
+            StallPolicy.shouldEvictTrickle(
+                speed, 128, 3_001L, 30L * 1024, bigRemaining
+            )
+        )
+        // Zero bytes in the window is below any line too (the
+        // zero-byte rule would also catch it; verdicts agree).
+        assertTrue(
+            StallPolicy.shouldEvictTrickle(
+                speed, 128, 3_001L, 0L, bigRemaining
+            )
+        )
+    }
+
+    @Test
+    fun equallyThrottledConnectionsAreNeverEvicted() {
+        // Server caps every connection at 20 KiB/s: 128 of them
+        // make 2.5 MiB/s, fair share IS 20 KiB/s, patience at
+        // that speed is 6.6 s. Over a due 7 s window each part
+        // brings 140 KiB — at fair share, far above the 1/8
+        // line. No churn.
+        val speed = 128L * 20 * 1024
+        assertFalse(
+            StallPolicy.shouldEvictTrickle(
+                speed, 128, 7_000L, 140L * 1024, bigRemaining
+            )
+        )
+        // Even a part at half its fair share stays.
+        assertFalse(
+            StallPolicy.shouldEvictTrickle(
+                speed, 128, 7_000L, 70L * 1024, bigRemaining
+            )
+        )
+    }
+
+    @Test
+    fun exactlyAtTheLineKeepsTheConnection() {
+        // 8 MiB/s over 8 connections: fair 1 MiB/s, line
+        // 128 KiB/s. Over a 4 s window the line is 512 KiB:
+        // exactly that keeps, one byte less evicts.
+        val speed = 8L * 1024 * 1024
+        assertFalse(
+            StallPolicy.shouldEvictTrickle(
+                speed, 8, 4_000L, 512L * 1024, bigRemaining
+            )
+        )
+        assertTrue(
+            StallPolicy.shouldEvictTrickle(
+                speed, 8, 4_000L, 512L * 1024 - 1, bigRemaining
+            )
+        )
+    }
+
+    @Test
+    fun trickleGuardsMirrorStallGuards() {
+        val speed = 40L * 1024 * 1024
+        // Lone connection: never, however slow.
+        assertFalse(
+            StallPolicy.shouldEvictTrickle(
+                speed, 1, 60_000L, 0L, bigRemaining
+            )
+        )
+        // Task not moving: systemic, nobody evicts.
+        assertFalse(
+            StallPolicy.shouldEvictTrickle(
+                0L, 128, 60_000L, 0L, bigRemaining
+            )
+        )
+        // Window not due yet: fresh connection grace.
+        assertFalse(
+            StallPolicy.shouldEvictTrickle(
+                speed, 128, 3_000L, 0L, bigRemaining
+            )
+        )
+        // Small remainder: tail-race territory, left alone.
+        assertFalse(
+            StallPolicy.shouldEvictTrickle(
+                speed, 128, 3_001L, 0L,
+                StallPolicy.TRICKLE_MIN_REMAINING_BYTES
+            )
+        )
+        assertTrue(
+            StallPolicy.shouldEvictTrickle(
+                speed, 128, 3_001L, 0L,
+                StallPolicy.TRICKLE_MIN_REMAINING_BYTES + 1
+            )
+        )
+    }
+
+    @Test
+    fun lowSpeedTrickleUsesTheLongWindow() {
+        // 256 KiB/s over 16 connections: fair 16 KiB/s, line
+        // 2 KiB/s, patience 12 s. 12 KiB in 12 s (1 KiB/s)
+        // evicts once due; before due it never does.
+        assertFalse(
+            StallPolicy.shouldEvictTrickle(
+                low, 16, 12_000L, 12L * 1024, bigRemaining
+            )
+        )
+        assertTrue(
+            StallPolicy.shouldEvictTrickle(
+                low, 16, 12_001L, 12L * 1024, bigRemaining
+            )
+        )
+        // A part at fair share over the same window stays.
+        assertFalse(
+            StallPolicy.shouldEvictTrickle(
+                low, 16, 12_001L, 192L * 1024, bigRemaining
+            )
+        )
+    }
 }

@@ -40,6 +40,11 @@ package com.tuxundown.android.core
  * ONLY when bytes are written to the file (downloadRange's read
  * loop) — plus the sampler's own anti-spam stamp after an
  * eviction, which grants the retried part a fresh full window.
+ *
+ * v9.9 adds the trickle layer below ([shouldEvictTrickle]) for
+ * the connection that never quite stalls: bytes keep arriving,
+ * just far below its fair share. Same patience curve, judged
+ * on a sampler-kept window instead of the last-byte clock.
  */
 object StallPolicy {
 
@@ -128,5 +133,97 @@ object StallPolicy {
         if (activeConnections <= 1) return false
         if (taskSpeedBps <= 0L) return false
         return stalledMs > thresholdMs(taskSpeedBps)
+    }
+
+    /**
+     * v9.9 (speed/stability round 4): trickle eviction. The
+     * zero-byte rule above never fires on a connection that is
+     * alive but pinned to a slow node: lastAdvanceMs refreshes
+     * on ANY read, so a part leaking a few KiB/s holds its
+     * worker slot (the scaler counts workers, not effective
+     * rate) and its chunk indefinitely, until endgame splitting
+     * or the tail race can help. Dead connections were bounded
+     * at 3-12 s; trickling ones were unbounded.
+     *
+     * The sampler therefore also keeps a per-part observation
+     * window (start time + start position, reset at every
+     * attempt start and slid forward at every judgement). When
+     * the window is older than the same speed-aware patience,
+     * the part's average rate over the window is judged
+     * RELATIVE to the fair share — task speed divided by the
+     * active connection count. Only a part running below
+     * 1/[TRICKLE_DIVISOR] of fair share is evicted (dropped and
+     * retried from its current offset, exactly like a stall
+     * eviction; mirror rotation rides the existing retry).
+     * Relative judgement is what keeps this from churning: a
+     * server throttling every connection equally puts each one
+     * AT fair share, nobody is below the line, and behaviour is
+     * the pre-v9.9 behaviour. Healthy connections differ by
+     * 2-3x on the same host; 8x below fair share is a slow
+     * node, not variance. A user rate limit needs no special
+     * case either — the task speed already reflects it, so the
+     * fair share scales down with it.
+     *
+     * The window length IS [thresholdMs]: no second clock. A
+     * fresh or retried connection gets one full window of
+     * grace (the attempt-start reset), which covers handshake
+     * plus slow start many times over at the 3 s floor. A part
+     * that was healthy and then starts trickling can pass one
+     * window on its healthy bytes and is caught by the next —
+     * bounded at two windows, where before it was unbounded.
+     * The zero-byte rule above stays exactly as it was, so a
+     * connection that dies outright is still evicted on the
+     * old timing, not the window's.
+     */
+    const val TRICKLE_DIVISOR = 8L
+
+    /**
+     * At or below this remainder a trickling part is left
+     * alone: 64 KiB, the same boundary as the engine's
+     * MIN_SPLIT. Below it the endgame tail race is the tool
+     * that helps, and evicting to re-fetch a few KiB pays a
+     * handshake for nothing.
+     */
+    const val TRICKLE_MIN_REMAINING_BYTES = 64L * 1024
+
+    /** Has the observation window run long enough to judge?
+     *  Same patience curve as the zero-byte rule, strict `>`
+     *  like [shouldEvict]. The sampler slides the window
+     *  forward whenever this is true, evicted or not. */
+    fun trickleWindowDue(taskSpeedBps: Long, windowAgeMs: Long): Boolean =
+        windowAgeMs > thresholdMs(taskSpeedBps)
+
+    /**
+     * The trickle verdict for one part whose window is due:
+     * evict iff its window-average rate is STRICTLY below
+     * fair share / [TRICKLE_DIVISOR] (equality keeps the
+     * connection). Guards mirror [shouldEvict] — a lone
+     * connection and a task that is not moving at all never
+     * evict — plus the small-remainder guard above. A window
+     * that is not due yet never evicts, so callers may ask
+     * unconditionally.
+     *
+     * Arithmetic is cross-multiplied to stay in integers:
+     * windowBytes/windowAgeMs < taskSpeedBps/(active*divisor)
+     * is judged as windowBytes*divisor*active*1000 <
+     * taskSpeedBps*windowAgeMs. windowBytes is bounded by a
+     * chunk span and the window slides at every judgement, so
+     * both sides stay far inside Long range.
+     */
+    fun shouldEvictTrickle(
+        taskSpeedBps: Long,
+        activeConnections: Int,
+        windowAgeMs: Long,
+        windowBytes: Long,
+        remainingBytes: Long,
+    ): Boolean {
+        if (activeConnections <= 1) return false
+        if (taskSpeedBps <= 0L) return false
+        if (remainingBytes <= TRICKLE_MIN_REMAINING_BYTES) return false
+        if (!trickleWindowDue(taskSpeedBps, windowAgeMs)) return false
+        val got = windowBytes.coerceAtLeast(0L) *
+            TRICKLE_DIVISOR * activeConnections * 1000L
+        val fair = taskSpeedBps * windowAgeMs
+        return got < fair
     }
 }
