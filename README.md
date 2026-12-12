@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/liyuzhou79-star/TuxunDown/releases/tag/v9.4.0"><img src="https://img.shields.io/badge/版本-9.4.0-blue" alt="当前版本 9.4.0"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDown/releases/tag/v9.5.0"><img src="https://img.shields.io/badge/版本-9.5.0-blue" alt="当前版本 9.5.0"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDown/releases"><img src="https://img.shields.io/github/downloads/liyuzhou79-star/TuxunDown/total" alt="下载量"></a>
   <img src="https://img.shields.io/badge/平台-Android-3DDC84" alt="平台 Android">
   <img src="https://img.shields.io/badge/Android-10%2B-3DDC84" alt="Android 10+">
@@ -29,10 +29,10 @@
 
 ## 下载
 
-当前最新正式版：**v9.4.0**
+当前最新正式版：**v9.5.0**
 
-- 发布页：[v9.4.0](https://github.com/liyuzhou79-star/TuxunDown/releases/tag/v9.4.0)
-- 安装包直达：[TuxunDown-v9.4.0.apk](https://github.com/liyuzhou79-star/TuxunDown/releases/download/v9.4.0/TuxunDown-v9.4.0.apk)（约 1.4 MB）
+- 发布页：[v9.5.0](https://github.com/liyuzhou79-star/TuxunDown/releases/tag/v9.5.0)
+- 安装包直达：[TuxunDown-v9.5.0.apk](https://github.com/liyuzhou79-star/TuxunDown/releases/download/v9.5.0/TuxunDown-v9.5.0.apk)（约 1.4 MB）
 - 全部历史版本：[Releases](https://github.com/liyuzhou79-star/TuxunDown/releases)
 
 系统要求：Android 10 及以上。所有正式版都用同一把固定签名钥匙签署，新版可直接覆盖安装，不用卸载旧版。
@@ -74,6 +74,8 @@
 
 任务卡片、通知栏、桌面小部件和快捷设置磁贴用同一套状态说法：失败就叫失败、全在排队时就说排队中，哪个地方都不会换个说法让人猜。文件下完之后的校验、改名、解压收尾期间，这四处都会显示「正在收尾…」，真正处理完才变「已完成」；只有一个几秒钟的小窗口例外：没有正在下载的任务、又有任务在收尾、又有已暂停的任务时，磁贴先说「已暂停 N 个」，其余三处说「正在收尾…」，等收尾结束就一致，收尾期间打开、分享会先禁用并写明原因；连接明细里每条连接的速度与总速度也是同一套平滑口径，加总对得上。
 
+- **点了立刻有变化**：暂停、继续、删除、插队、改优先级、改单任务限速、恢复归档，点完界面当场刷新，不用切到别的页面再切回来；没有任务在下、或只有排队任务时也一样。省电的刷新节拍还在（静态场景不空转），只是每次操作都会把界面叫醒一次。
+
 ## 已知限制
 
 有些情况是目前明确接受的限制（比如不支持磁力链接、FTP 功能较简单），都写在 [已知限制](docs/known-issues.md) 里，每条都说明会发生什么、为什么、以及能怎么办。
@@ -82,7 +84,7 @@
 
 一共申请 10 项系统权限，每项都有明确用途：联网下载（INTERNET）、判断当前是 WiFi 还是流量（ACCESS_NETWORK_STATE）、在后台继续下载的前台服务（FOREGROUND_SERVICE、FOREGROUND_SERVICE_DATA_SYNC）、发送下载进度与完成通知（POST_NOTIFICATIONS）、完成时震动（VIBRATE）、打开系统的电池白名单页面（REQUEST_IGNORE_BATTERY_OPTIMIZATIONS，App 自己不改任何系统设置）、扫码添加链接时用相机（CAMERA，只在扫码页面打开时用）、开机后恢复未完成任务（RECEIVE_BOOT_COMPLETED，只服务于默认关闭的那个开关）、下载传输期间保持处理器运行做到息屏不降速（WAKE_LOCK，只在真正传输时持有，设置里可关）。
 
-安装包保持小体积：现行正式版为 9.4.0；发布流程带有体积守门，签名包超过 1.5 MB（1,572,864 字节）就直接发布失败。
+安装包保持小体积：现行正式版为 9.5.0；发布流程带有体积守门，签名包超过 1.5 MB（1,572,864 字节）就直接发布失败。
 
 ## 不做的事
 

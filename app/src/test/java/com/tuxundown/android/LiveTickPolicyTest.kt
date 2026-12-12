@@ -173,4 +173,49 @@ class LiveTickPolicyTest {
         )
         second.cancel()
     }
+
+    // ---- v9.5.0: poke means "refresh now" ----
+    //
+    // The regression (user report): buttons that only mutate
+    // the record + toast (delete, priority/limit chips,
+    // archive restore, pause a queued task) showed no change
+    // until a page switch forced a recomposition. Two halves:
+    // TaskStore.save/saveNow now poke on every persisted
+    // mutation, and the loop ticks immediately on a wake in
+    // IDLE/SLOW instead of only re-judging the grade.
+
+    @Test
+    fun wakeTicksImmediatelyInIdleAndSlowButNotFast() {
+        assertTrue(LiveTickPolicy.wakeTicksNow(LiveTickPolicy.Grade.IDLE))
+        assertTrue(LiveTickPolicy.wakeTicksNow(LiveTickPolicy.Grade.SLOW))
+        // FAST keeps its 1 s beat: the sampler pokes via save()
+        // every second, ticking on each poke would follow the
+        // save rate instead of the beat.
+        assertFalse(LiveTickPolicy.wakeTicksNow(LiveTickPolicy.Grade.FAST))
+    }
+
+    @Test
+    fun staticSceneMutationScenario() {
+        // The exact reported scene: only PAUSED/DONE/FAILED on
+        // screen (IDLE), user deletes one / flips a chip. The
+        // grade stays IDLE after the mutation, so the ONLY
+        // thing that can refresh the card is the wake tick —
+        // pin that the policy says tick for this grade.
+        val tasks = listOf(task(TaskStatus.PAUSED), finishedDone())
+        assertEquals(LiveTickPolicy.Grade.IDLE, LiveTickPolicy.grade(tasks))
+        assertTrue(
+            LiveTickPolicy.wakeTicksNow(LiveTickPolicy.grade(tasks)),
+        )
+    }
+
+    @Test
+    fun queuedOnlyMutationScenario() {
+        // QUEUED-only scene (SLOW): pausing/jumping the queued
+        // task must not wait out the 5 s beat.
+        val tasks = listOf(task(TaskStatus.QUEUED))
+        assertEquals(LiveTickPolicy.Grade.SLOW, LiveTickPolicy.grade(tasks))
+        assertTrue(
+            LiveTickPolicy.wakeTicksNow(LiveTickPolicy.grade(tasks)),
+        )
+    }
 }

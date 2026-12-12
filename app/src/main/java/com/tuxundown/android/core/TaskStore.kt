@@ -553,6 +553,19 @@ class TaskStore(context: Context) {
 
     /** Coalesced save: at most one disk flush per [SAVE_DELAY_MS]. */
     fun save() {
+        // v9.5.0: save/saveNow are the one funnel every
+        // persisted record mutation passes through — user
+        // buttons (pause/delete/archive/priority/limit/
+        // rename/note/headers/mirrors/bulk), the tile/widget
+        // bulk actions, and service-side flips alike. Poking
+        // the UI tick loop here gives every one of them an
+        // immediate recomposition (see LiveTickPolicy.
+        // wakeTicksNow) instead of each call site having to
+        // remember; a future button that persists through
+        // save() refreshes correctly by construction. The
+        // poke is a conflated trySend: any thread, never
+        // blocks, and adds no IO (the flush stays coalesced).
+        LiveTickPolicy.poke()
         val p = pendingSave
         if (p != null && !p.isDone) return
         synchronized(this) {
@@ -567,6 +580,7 @@ class TaskStore(context: Context) {
 
     /** Flush right now, cancelling any scheduled coalesced flush. */
     fun saveNow() {
+        LiveTickPolicy.poke() // v9.5.0: see save()
         pendingSave?.cancel(false)
         pendingSave = null
         writeToDisk()

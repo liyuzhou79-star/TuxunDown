@@ -34,12 +34,18 @@ import kotlinx.coroutines.channels.Channel
  *   an absolute clock time, not a countdown).
  * - IDLE (no increment at all) when nothing is active:
  *   every remaining card field is a pure function of the
- *   record, and a record in this scene can only change via
- *   a user action (which recomposes on its own) or via the
- *   live states above (which re-grade the tick FAST first).
- *   PAUSED cards carry NO countdown text at all — their
- *   lines are downloaded bytes / average / peak, all frozen
- *   while paused — so nothing is lost by not ticking.
+ *   record. PAUSED cards carry NO countdown text at all —
+ *   their lines are downloaded bytes / average / peak, all
+ *   frozen while paused — so nothing is lost by not ticking
+ *   on a beat. v9.5.0 correction: the original v7.6 note
+ *   here assumed a user action in this scene "recomposes on
+ *   its own" — it does not. Most buttons only mutate the
+ *   record and toast; no Compose state is written, so no
+ *   recomposition happens and the card kept its old face
+ *   until a page switch forced one (the user's report).
+ *   The fix is below: every persisted mutation pokes the
+ *   wake signal (TaskStore.save/saveNow) and a wake in
+ *   IDLE/SLOW ticks immediately (wakeTicksNow).
  *
  * Per-card tick (B-5): only LIVE cards receive the changing
  * tick value; every other card receives a constant, so a
@@ -126,4 +132,22 @@ object LiveTickPolicy {
     suspend fun awaitWake() {
         wakeSignal.receive()
     }
+
+    /**
+     * v9.5.0: what a [poke] means for the tick loop, by the
+     * grade it was waiting in. IDLE: the loop is parked with
+     * no beat at all, so the wake itself must tick once —
+     * before this, a wake only re-judged the grade and, still
+     * IDLE, parked again without recomposing, which is why
+     * deleting a task or flipping a priority/limit chip in a
+     * static scene showed nothing until a page switch. SLOW:
+     * the 5 s beat is interruptible for the same reason (a
+     * queued task paused/jumped must flip now, not up to 5 s
+     * later). FAST: the 1 s beat already bounds staleness and
+     * the sampler pokes via save() every second, so a wake
+     * must NOT tick early or the tick rate would follow the
+     * save rate; the conflated wake is consumed harmlessly
+     * at the next park.
+     */
+    fun wakeTicksNow(grade: Grade): Boolean = grade != Grade.FAST
 }

@@ -677,15 +677,39 @@ fun DownApp() {
                 LiveTickPolicy.awaitWake()
                 continue
             }
-            val beatMs = LiveTickPolicy.delayMs(
-                LiveTickPolicy.grade(store.tasks),
-            )
+            val grade = LiveTickPolicy.grade(store.tasks)
+            val beatMs = LiveTickPolicy.delayMs(grade)
             if (beatMs <= 0L) {
                 // IDLE grade: nothing can change per second —
-                // suspend (a wake lands here too) and only
-                // re-judge the grade on the long timeout.
-                withTimeoutOrNull(30_000L) { LiveTickPolicy.awaitWake() }
+                // suspend and only re-judge the grade on the
+                // long timeout. v9.5.0: a poke here means a
+                // record just changed (TaskStore.save pokes on
+                // every persisted mutation), so tick ONCE at
+                // once — before this the wake only re-judged
+                // and parked again, and the button that caused
+                // it showed no change until a page switch. The
+                // 30 s timeout path still ticks nothing.
+                val woken = withTimeoutOrNull(30_000L) {
+                    LiveTickPolicy.awaitWake()
+                    true
+                } ?: false
+                if (woken && LiveTickPolicy.wakeTicksNow(grade) &&
+                    tickGate.get()
+                ) {
+                    tick++
+                }
+            } else if (LiveTickPolicy.wakeTicksNow(grade)) {
+                // SLOW grade: the 5 s beat is interruptible — a
+                // poke (queued task paused/jumped/deleted, a
+                // park cleared) ticks now instead of leaving
+                // the card stale for up to 5 s.
+                withTimeoutOrNull(beatMs) { LiveTickPolicy.awaitWake() }
+                if (tickGate.get()) tick++
             } else {
+                // FAST grade: plain 1 s beat, never interrupted
+                // by pokes (the sampler pokes via save() every
+                // second; ticking on each would follow the save
+                // rate, not the beat).
                 delay(beatMs)
                 if (tickGate.get()) tick++
             }
@@ -946,7 +970,7 @@ fun DownApp() {
     val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "9.4.0"
+        }.getOrNull() ?: "9.5.0"
     }
     var showGuide by remember {
         // v2.2 safe mode: after 2+ consecutive crashes, first-
@@ -9828,11 +9852,10 @@ fun GuideOverlay(version: String, onDone: () -> Unit) {
             "在服务器按单条连接限速时，速度可以达到浏览器单线程的数倍乃至十几倍。" +
             "免费开源，没有广告，不用注册账号。",
         "本版更新（v$version）" to
-            "· 收尾那一段会短一点：最后剩的块比连接少，剩下的连接没活干只能走，速度自然塌；最后 ≤128 KB 的慢块谁也帮不上，尾巴双下还默认关着。这一版修了三处：尾巴双下改成默认开（设置里随时能关；收尾时空闲连接会帮跑最慢的那块，可能多用一点流量 / 电量）、拆尾巴的门槛从 128 KB 降到 64 KB（多切几刀）、收尾时速度走平也不再缩连接数（断了越缩越平的反馈环）。只说收尾那一段会短一点，不承诺快多少。\n" +
-            "· 中段还是快不了：瓶颈在网速和对方服务器，连接数再加也买不到速度。\n" +
-            "· 开局连接数只有 64，不代表服务器只给 64：新站从 16 条起步、分档放满，64 是梯子的一级；某站以前被限流过，会记住上限 64；两个任务同时下，128 也会对半分。卡片上显示的是实时在跑的连接数、不是目标数。画像里有「已知限流上限」就是限流那条，统计页「忘掉这个站」可以重下验证。\n" +
-            "· 安装按钮点了没反应，修了四处：收尾失败不再永久卡「正在收尾…」，卡片会写「收尾失败」并给「重试收尾」按钮，不用重新下载；任务卡「分享」没文件时不再静默，会明说「文件不存在」；「继续」点下去没排上队时会有提示；「立即校验」失败时不再只剩一句「开始校验…」，会补一句「校验没能完成，请重试」。\n" +
-            "· 没修的一件：App 没声明安装权限，所以没加「点安装前预检未知来源开关」的功能。先自查两处：点的时候按钮是不是灰的（收尾中会灰掉）、系统「安装未知应用」开关有没有给 TuxunDown 开；帮助里「点「安装」没反应，先看哪两处？」有完整写法。\n" +
+            "· 按钮点了立刻有变化，不用再切页：以前没有任务在下的时候，删任务、改优先级、改单任务限速、恢复归档这些操作，界面要等你切到别的页面再切回来才刷新；只有排队任务时也要等几秒。这一版把每个页面、每个按钮都排查了一遍，根因是省电的界面刷新节拍在静态场景停了、而按钮本身不会叫醒它。现在任何操作落盘的同时就叫醒界面立刻刷新，暂停、继续、删除、插队、全部暂停/继续、磁贴和小部件的操作都一样。\n" +
+            "· 设置页的开关、滑杆本来就是点了立刻生效，这次逐项核过，没有发现点了不生效的；统计页清除、文件页删除/对账、诊断页体检也都核过。\n" +
+            "· 一个没改的：文件被别的 App 删掉后，卡片上的「文件已不在」提示还是在进主页、删文件、对账这三个时刻探测，不会每秒扫文件系统——这是省电的既定设计。\n" +
+            "· 仓库门面也刷新了：README 版本、功能列表和截图说明同步到这一版。\n" +
             "· 升级方式不变：签名和以前一致，直接覆盖安装，任务记录都保留；没有新增权限，也没有新增第三方组件",
         "核心用法" to
             "点「新建下载」，把链接粘进来就行：\n" +
@@ -10381,7 +10404,7 @@ fun TaskCard(
         val version = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .versionName
-        }.getOrNull() ?: "9.4.0"
+        }.getOrNull() ?: "9.5.0"
         val cm = ctx.getSystemService(
             android.content.Context.CLIPBOARD_SERVICE,
         ) as android.content.ClipboardManager
