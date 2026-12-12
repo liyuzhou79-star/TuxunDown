@@ -970,7 +970,7 @@ fun DownApp() {
     val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "9.6.0"
+        }.getOrNull() ?: "9.7.0"
     }
     var showGuide by remember {
         // v2.2 safe mode: after 2+ consecutive crashes, first-
@@ -9852,9 +9852,9 @@ fun GuideOverlay(version: String, onDone: () -> Unit) {
             "在服务器按单条连接限速时，速度可以达到浏览器单线程的数倍乃至十几倍。" +
             "免费开源，没有广告，不用注册账号。",
         "本版更新（v$version）" to
-            "· 下载更稳，闪断不再整任务翻车：以前每个分块只有 3 次重试机会，慢连接被踢掉、或者 WiFi 切换、进电梯断几秒，都照样扣次数——扣完整个任务就失败，要从头重来、连接数重新爬。这一版改成按有没有进展算：只要还在往前下，被踢几次都能接着下；断网类的失败多给几次机会、等待时间逐步拉长，几秒的闪断能原地熬过去。服务器明确拒绝的还是 3 次就停，不会死缠。\n" +
-            "· 分段下载、FTP、流媒体分片三条路径都用了同一套新口径；放弃重试时也不再白等一两秒才退出。\n" +
-            "· 中段速度这一版没有承诺变化：瓶颈还是网速和服务器。这一版省的是翻车重来的时间。\n" +
+            "· 连接少折腾，下载更顺：系统默认每个网站只留 5 条闲置连接，可下载时最多开 128 条——一批分块同时下完，多出来的连接就被关掉，下一块又要重新握手、重新慢启动。这一版把闲置连接的保留数抬到和连接上限一致，下完的连接留着给下一块直接用；暂停几分钟再继续、连接数缩了再涨，也不用从头握手。\n" +
+            "· 带跳转的链接也一样：以前每个分块都要为跳转那一跳重新建连接，现在跳转的小回应读完就把连接留着复用。\n" +
+            "· 同时打开的连接数没有变多，开局还是渐进放行，不会给服务器添堵；中段速度瓶颈仍在网速和服务器，这一版不承诺变快，省的是反复握手的时间。\n" +
             "· 升级方式不变：签名和以前一致，直接覆盖安装，任务记录都保留；没有新增权限，也没有新增第三方组件",
         "核心用法" to
             "点「新建下载」，把链接粘进来就行：\n" +
@@ -10403,7 +10403,7 @@ fun TaskCard(
         val version = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .versionName
-        }.getOrNull() ?: "9.6.0"
+        }.getOrNull() ?: "9.7.0"
         val cm = ctx.getSystemService(
             android.content.Context.CLIPBOARD_SERVICE,
         ) as android.content.ClipboardManager

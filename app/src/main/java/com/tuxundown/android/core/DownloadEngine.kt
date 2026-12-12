@@ -695,8 +695,9 @@ class DownloadEngine(
      * response body is tiny / fully consumed so the platform
      * keep-alive pool can hand the SAME socket (TLS handshake
      * already paid) to the next request to this host. The pool
-     * itself is the platform's (Android's HttpURLConnection keeps
-     * up to 5 idle connections per host) — there is deliberately
+     * itself is the platform's (5 idle connections per host by
+     * default; v9.7.0 raises that to the engine ceiling at
+     * process start — see ConnectionPoolPolicy) — deliberately
      * no home-grown pool here; the only thing v2.2 changes is
      * that the probe / validation / sample paths no longer defeat
      * the pool with disconnect(): they drain the (1-byte) body
@@ -876,9 +877,22 @@ class DownloadEngine(
             }
             if (code in 301..303 || code == 307 || code == 308) {
                 val loc = c.getHeaderField("Location")
-                dropConnection(c)
                 if (loc.isNullOrBlank()) {
+                    dropConnection(c)
                     throw IllegalStateException("服务器跳转但没给新地址，已停下")
+                }
+                // v9.7.0: a redirect hop whose declared body is
+                // tiny is drained back into the keep-alive pool
+                // (releaseConnection) instead of disconnect()ed
+                // unread — every chunk re-walks this chain, so an
+                // unread hop socket meant a fresh handshake for
+                // the first hop on every chunk. Unknown or large
+                // bodies keep the disconnect; reuse never waits
+                // on a trickling body (see ConnectionPoolPolicy).
+                if (ConnectionPoolPolicy.shouldDrainRedirect(c.contentLengthLong)) {
+                    releaseConnection(c)
+                } else {
+                    dropConnection(c)
                 }
                 current = runCatching { URL(URL(current), loc).toString() }
                     .getOrElse { throw IllegalStateException("服务器给的跳转地址无效") }
