@@ -2009,9 +2009,15 @@ class DownloadEngine(
     private fun downloadActive(ac: ActiveChunk) {
         var attempt = 0
         var ok = false
-        while (attempt < 3 && !stopped() && !ac.raceCancelled && !ok) {
+        // v9.6: the retry budget is consecutive failures without
+        // meaningful progress (ChunkRetryPolicy), not a flat 3
+        // attempts — a stall eviction or a seconds-long network
+        // blip no longer abandons a chunk that is advancing.
+        var noProgress = 0
+        while (!stopped() && !ac.raceCancelled && !ok) {
             attempt++
             if (attempt > 1) task.retryCount++ // v1.4 stats: chunk-level retries
+            val attemptStartPos = ac.pos
             try {
                 // v4.6 (server profile): per-source byte
                 // accounting. The ledger is the part's pos
@@ -2031,7 +2037,7 @@ class DownloadEngine(
                 // its own ActiveChunk whose attempts account
                 // their own disjoint [pos, end) range.
                 val src = sourceFor(ac, attempt)
-                val startPos = ac.pos
+                val startPos = attemptStartPos
                 val startCredited = ac.creditedTotal
                 try {
                     downloadRange(ac, src)
@@ -2062,6 +2068,24 @@ class DownloadEngine(
                 } else {
                     ac.pos >= ac.end
                 }
+                if (!ok) {
+                    // No exception but not done: a short EOF, a
+                    // stop, or the race loser. The loser and a
+                    // stop exit at once; a short EOF goes through
+                    // the same progress budget as a failure.
+                    if (ac.race != null || stopped() || ac.raceCancelled) break
+                    noProgress = ChunkRetryPolicy.nextConsecutiveNoProgress(
+                        noProgress, ac.pos - attemptStartPos
+                    )
+                    if (!ChunkRetryPolicy.shouldRetry(attempt, noProgress, false)) break
+                    try {
+                        Thread.sleep(
+                            BackoffJitter.apply(
+                                ChunkRetryPolicy.backoffBaseMs(noProgress)
+                            )
+                        )
+                    } catch (_: InterruptedException) { }
+                }
             } catch (e: Exception) {
                 if (isStorageFull(e)) {
                     // No point retrying into a full disk (audit A10).
@@ -2076,7 +2100,14 @@ class DownloadEngine(
                     task.failureKind = FailureKind.STORAGE_GONE
                     break
                 }
-                if (attempt >= 3) {
+                noProgress = ChunkRetryPolicy.nextConsecutiveNoProgress(
+                    noProgress, ac.pos - attemptStartPos
+                )
+                val retry = !stopped() && !ac.raceCancelled &&
+                    ChunkRetryPolicy.shouldRetry(
+                        attempt, noProgress, NetRetry.isNetworkError(e)
+                    )
+                if (!retry) {
                     // v7.8 B-fix (audit round 63, B-1e): a racer
                     // whose failure is not its own — cancelled as
                     // the race loser, or stall-evicted repeatedly
@@ -2099,10 +2130,19 @@ class DownloadEngine(
                         task.error = Errors.human(e)
                     }
                 }
+                if (!retry) break
                 // v5.8: jittered (see BackoffJitter) — every chunk
                 // that failed in the same hiccup must not retry in
-                // lockstep; the wait stays within [250, 500] x attempt ms.
-                try { Thread.sleep(BackoffJitter.apply(500L * attempt)) } catch (_: InterruptedException) { }
+                // lockstep. v9.6: the wait grows with consecutive
+                // no-progress failures (and is skipped entirely
+                // when giving up, instead of sleeping then exiting).
+                try {
+                    Thread.sleep(
+                        BackoffJitter.apply(
+                            ChunkRetryPolicy.backoffBaseMs(noProgress)
+                        )
+                    )
+                } catch (_: InterruptedException) { }
             }
         }
         synchronized(activeLock) { active.remove(ac) }
@@ -2745,7 +2785,12 @@ class DownloadEngine(
         fun segmentBytes(seg: Hls.Segment): ByteArray {
             var lastError: Exception? = null
             var attempt = 0
-            while (attempt < 3) {
+            // v9.6: a segment is fetched whole (no partial
+            // progress to judge), so only the network-class
+            // extension applies: ordinary failures keep 3
+            // attempts, a network blip gets 6.
+            var noProgress = 0
+            while (true) {
                 attempt++
                 if (attempt > 1) task.retryCount++
                 if (stopped()) throw InterruptedException("stopped")
@@ -2788,10 +2833,23 @@ class DownloadEngine(
                     throw e
                 } catch (e: Exception) {
                     lastError = e
+                    noProgress = ChunkRetryPolicy.nextConsecutiveNoProgress(
+                        noProgress, 0
+                    )
+                    if (!ChunkRetryPolicy.shouldRetry(
+                            attempt, noProgress, NetRetry.isNetworkError(e)
+                        )
+                    ) break
                     // v5.8: jittered (see BackoffJitter) — parallel
                     // segments failing together must not all refetch
-                    // together; the wait stays within [200, 400] x attempt ms.
-                    try { Thread.sleep(BackoffJitter.apply(400L * attempt)) } catch (_: InterruptedException) {
+                    // together. v9.6: no sleep after the last failure.
+                    try {
+                        Thread.sleep(
+                            BackoffJitter.apply(
+                                ChunkRetryPolicy.backoffBaseMs(noProgress, 400L)
+                            )
+                        )
+                    } catch (_: InterruptedException) {
                         throw InterruptedException("stopped")
                     }
                 }
@@ -3598,11 +3656,15 @@ class DownloadEngine(
                 try {
                     var attempt = 0
                     var partDone = false
-                    while (attempt < 3 && !partDone &&
+                    // v9.6: same progress-judged budget as the
+                    // segmented path (ChunkRetryPolicy).
+                    var noProgress = 0
+                    while (!partDone &&
                         !stopped() && storageStop.get() == 0
                     ) {
                         attempt++
                         if (attempt > 1) task.retryCount++
+                        val attemptStartPos = part.pos
                         if (client == null) {
                             client = try {
                                 newFtpSession(ftp)
@@ -3634,6 +3696,25 @@ class DownloadEngine(
                                 limiter?.throttle(n)
                             }
                             partDone = part.pos >= part.end
+                            if (!partDone) {
+                                // Short retrieve, no exception:
+                                // same progress budget as a failure.
+                                noProgress =
+                                    ChunkRetryPolicy.nextConsecutiveNoProgress(
+                                        noProgress, part.pos - attemptStartPos
+                                    )
+                                if (!ChunkRetryPolicy.shouldRetry(
+                                        attempt, noProgress, false
+                                    )
+                                ) break
+                                try {
+                                    Thread.sleep(
+                                        BackoffJitter.apply(
+                                            ChunkRetryPolicy.backoffBaseMs(noProgress)
+                                        )
+                                    )
+                                } catch (_: InterruptedException) { }
+                            }
                         } catch (e: InterruptedException) {
                             // Pause / guard / storage stop — the
                             // loop conditions below exit; the part
@@ -3661,16 +3742,32 @@ class DownloadEngine(
                                 if (client === c) client = null
                                 part.client = null
                             }
-                            if (attempt >= 3) {
+                            noProgress =
+                                ChunkRetryPolicy.nextConsecutiveNoProgress(
+                                    noProgress, part.pos - attemptStartPos
+                                )
+                            val retry = !stopped() &&
+                                storageStop.get() == 0 &&
+                                ChunkRetryPolicy.shouldRetry(
+                                    attempt, noProgress,
+                                    NetRetry.isNetworkError(e)
+                                )
+                            if (!retry) {
                                 recordFailureVerdict(e)
                                 if (task.error.isBlank()) task.error = Errors.human(e)
+                                break
                             }
                             // v5.8: jittered (see BackoffJitter) — FTP
                             // workers dropped by the same hiccup must
-                            // not all reconnect together; the wait
-                            // stays within [250, 500] x attempt ms.
+                            // not all reconnect together. v9.6: the
+                            // wait grows with consecutive no-progress
+                            // failures; no sleep when giving up.
                             try {
-                                Thread.sleep(BackoffJitter.apply(500L * attempt))
+                                Thread.sleep(
+                                    BackoffJitter.apply(
+                                        ChunkRetryPolicy.backoffBaseMs(noProgress)
+                                    )
+                                )
                             } catch (_: InterruptedException) { }
                         }
                     }

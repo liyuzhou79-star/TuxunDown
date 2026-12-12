@@ -970,7 +970,7 @@ fun DownApp() {
     val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "9.5.0"
+        }.getOrNull() ?: "9.6.0"
     }
     var showGuide by remember {
         // v2.2 safe mode: after 2+ consecutive crashes, first-
@@ -9852,10 +9852,9 @@ fun GuideOverlay(version: String, onDone: () -> Unit) {
             "在服务器按单条连接限速时，速度可以达到浏览器单线程的数倍乃至十几倍。" +
             "免费开源，没有广告，不用注册账号。",
         "本版更新（v$version）" to
-            "· 按钮点了立刻有变化，不用再切页：以前没有任务在下的时候，删任务、改优先级、改单任务限速、恢复归档这些操作，界面要等你切到别的页面再切回来才刷新；只有排队任务时也要等几秒。这一版把每个页面、每个按钮都排查了一遍，根因是省电的界面刷新节拍在静态场景停了、而按钮本身不会叫醒它。现在任何操作落盘的同时就叫醒界面立刻刷新，暂停、继续、删除、插队、全部暂停/继续、磁贴和小部件的操作都一样。\n" +
-            "· 设置页的开关、滑杆本来就是点了立刻生效，这次逐项核过，没有发现点了不生效的；统计页清除、文件页删除/对账、诊断页体检也都核过。\n" +
-            "· 一个没改的：文件被别的 App 删掉后，卡片上的「文件已不在」提示还是在进主页、删文件、对账这三个时刻探测，不会每秒扫文件系统——这是省电的既定设计。\n" +
-            "· 仓库门面也刷新了：README 版本、功能列表和截图说明同步到这一版。\n" +
+            "· 下载更稳，闪断不再整任务翻车：以前每个分块只有 3 次重试机会，慢连接被踢掉、或者 WiFi 切换、进电梯断几秒，都照样扣次数——扣完整个任务就失败，要从头重来、连接数重新爬。这一版改成按有没有进展算：只要还在往前下，被踢几次都能接着下；断网类的失败多给几次机会、等待时间逐步拉长，几秒的闪断能原地熬过去。服务器明确拒绝的还是 3 次就停，不会死缠。\n" +
+            "· 分段下载、FTP、流媒体分片三条路径都用了同一套新口径；放弃重试时也不再白等一两秒才退出。\n" +
+            "· 中段速度这一版没有承诺变化：瓶颈还是网速和服务器。这一版省的是翻车重来的时间。\n" +
             "· 升级方式不变：签名和以前一致，直接覆盖安装，任务记录都保留；没有新增权限，也没有新增第三方组件",
         "核心用法" to
             "点「新建下载」，把链接粘进来就行：\n" +
@@ -10404,7 +10403,7 @@ fun TaskCard(
         val version = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .versionName
-        }.getOrNull() ?: "9.5.0"
+        }.getOrNull() ?: "9.6.0"
         val cm = ctx.getSystemService(
             android.content.Context.CLIPBOARD_SERVICE,
         ) as android.content.ClipboardManager
