@@ -1035,8 +1035,20 @@ class DownloadEngine(
      * disagrees, the old partial bytes belong to a different file
      * version — drop the chunk state and start the byte ranges over
      * (the .part file itself is truncated by the segmented run that
-     * follows). When the server offers no validators either time,
-     * resume as-is.
+     * follows).
+     *
+     * v9.10.0 (stability round 5): the verdict itself lives in
+     * [ResumeCheck]. A validator-less server no longer skips this
+     * check — the size comparison alone catches a swapped file
+     * that used to dead-loop every resume against the chunk size
+     * binding; a 200 answer's Content-Length counts as size
+     * evidence; and a drifting weak ETag no longer discards
+     * progress (only strong-vs-strong convicts, the same rule
+     * the mid-download binding always used). The price is one
+     * 1-byte round trip on resumes that used to skip it — the
+     * same trip validator-bearing servers always paid. A failed
+     * request still resumes as-is: a truly dead network is the
+     * chunk retry / park machinery's call, not this check's.
      *
      * v1.8: this is now the resume path's ONLY pre-flight request
      * (run() calls it instead of probe() when the size is known),
@@ -1048,7 +1060,6 @@ class DownloadEngine(
         val resuming = task.chunkDone.any { it } ||
             (task.singleThreadOnly && task.downloaded > 0)
         if (!resuming) return
-        if (task.etag.isBlank() && task.lastModified.isBlank()) return
         val c = runCatching {
             openFollowingRedirects(task.url, useRedirectCache = true) {
                 it.setRequestProperty("Range", "bytes=0-0")
@@ -1064,19 +1075,21 @@ class DownloadEngine(
             if (PortalDetect.isHtmlContentType(c.getHeaderField("Content-Type"))) {
                 throw PortalBlockedException()
             }
-            if (c.responseCode != HttpURLConnection.HTTP_PARTIAL &&
-                c.responseCode != HttpURLConnection.HTTP_OK
-            ) return
             val newEtag = c.getHeaderField("ETag") ?: ""
             val newModified = c.getHeaderField("Last-Modified") ?: ""
-            val range = c.getHeaderField("Content-Range") ?: ""
-            val newTotal = range.substringAfter('/', "").toLongOrNull() ?: -1
-            val validatorChanged =
-                (task.etag.isNotBlank() && newEtag.isNotBlank() && task.etag != newEtag) ||
-                    (task.lastModified.isNotBlank() && newModified.isNotBlank() &&
-                        task.lastModified != newModified)
-            val sizeChanged = newTotal > 0 && task.totalSize > 0 && newTotal != task.totalSize
-            if (validatorChanged || sizeChanged) {
+            val verdict = ResumeCheck.judge(
+                storedEtag = task.etag,
+                storedModified = task.lastModified,
+                storedTotal = task.totalSize,
+                code = c.responseCode,
+                newEtag = newEtag,
+                newModified = newModified,
+                contentRangeTotal = contentRangeTotal(
+                    c.getHeaderField("Content-Range")
+                ),
+                contentLength = c.contentLengthLong,
+            )
+            if (verdict.restart) {
                 task.chunkDone = BooleanArray(0)
                 task.chunkSize = 0
                 // v4.2: the fine zone belongs to the old grid —
@@ -1089,10 +1102,35 @@ class DownloadEngine(
                 synchronized(task.sourceBytes) { task.sourceBytes.clear() }
                 task.downloaded = 0
                 downloadedBytes.set(0)
-                if (newTotal > 0) task.totalSize = newTotal
+                if (verdict.newTotal > 0) task.totalSize = verdict.newTotal
                 task.etag = newEtag
                 task.lastModified = newModified
-                task.note = "服务器上的文件已更新，旧进度作废，已重新开始下载。"
+                // v9.10.0: the restart answer ignored Range —
+                // the NEW file cannot be segmented, so fall
+                // back exactly like the probe's 200 does
+                // instead of re-walking into per-chunk
+                // "不支持 Range" failures.
+                task.note = if (verdict.rangeLostOnRestart) {
+                    task.singleThreadOnly = true
+                    "服务器上的文件已更新，旧进度作废，已重新开始下载。" +
+                        "服务器不支持分片下载（Range），已用单线程下载，无法加速。"
+                } else {
+                    "服务器上的文件已更新，旧进度作废，已重新开始下载。"
+                }
+                onSave()
+            } else if (verdict.adoptEtag.isNotBlank() ||
+                verdict.adoptModified.isNotBlank()
+            ) {
+                // v9.10.0: the record had no validator and the
+                // server offers one now — adopt it so the next
+                // resume compares more than size. A stored
+                // validator is never overwritten here.
+                if (verdict.adoptEtag.isNotBlank()) {
+                    task.etag = verdict.adoptEtag
+                }
+                if (verdict.adoptModified.isNotBlank()) {
+                    task.lastModified = verdict.adoptModified
+                }
                 onSave()
             }
         } finally {

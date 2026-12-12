@@ -970,7 +970,7 @@ fun DownApp() {
     val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "9.9.0"
+        }.getOrNull() ?: "9.10.0"
     }
     var showGuide by remember {
         // v2.2 safe mode: after 2+ consecutive crashes, first-
@@ -9852,9 +9852,9 @@ fun GuideOverlay(version: String, onDone: () -> Unit) {
             "在服务器按单条连接限速时，速度可以达到浏览器单线程的数倍乃至十几倍。" +
             "免费开源，没有广告，不用注册账号。",
         "本版更新（v$version）" to
-            "· 掉队的连接自动换：以前只有彻底断流的连接才会被换掉，那种还活着、只是被钉在慢节点上每秒只漏几 KB 的连接能拖很久，占着连接名额和它那块分片。这一版会把持续明显掉队的连接换掉重连，从已经下到的位置接着下，不丢字节。\n" +
-            "· 全员等速时不乱换：判定看的是和平均水平比，服务器把所有连接等速限流时每条都一样慢，一条都不会换；只剩一条连接、或者整个任务都没速度时也不会换。\n" +
-            "· 同时打开的连接数没有变多，开局还是渐进放行，不会给服务器添堵；中段速度瓶颈仍在网速和服务器，这一版不承诺变快，修的是个别慢连接拖住名额。\n" +
+            "· 续传先对「身份证」：暂停后点继续之前，会先跟服务器对文件大小和更新标记，确认还是同一个文件才接着拼。以前服务器不给更新标记时这一步会被跳过，文件在暂停期间被换掉的话，继续下载会一直失败、只能删掉任务重来。\n" +
+            "· 文件真换了就自动重下：大小或更新标记对不上，旧进度作废、从头开始，卡片上会说明，不会把两个文件拼错。服务器每次给的标记是「弱标记」的那种，也不再误判成文件换了、把进度白白作废。\n" +
+            "· 同时打开的连接数没有变多，开局还是渐进放行；中段速度瓶颈仍在网速和服务器，这一版不承诺变快，修的是续传别走进死胡同。\n" +
             "· 升级方式不变：签名和以前一致，直接覆盖安装，任务记录都保留；没有新增权限，也没有新增第三方组件",
         "核心用法" to
             "点「新建下载」，把链接粘进来就行：\n" +
@@ -10403,7 +10403,7 @@ fun TaskCard(
         val version = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 .versionName
-        }.getOrNull() ?: "9.9.0"
+        }.getOrNull() ?: "9.10.0"
         val cm = ctx.getSystemService(
             android.content.Context.CLIPBOARD_SERVICE,
         ) as android.content.ClipboardManager

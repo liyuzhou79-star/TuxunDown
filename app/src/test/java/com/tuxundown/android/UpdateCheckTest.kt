@@ -85,6 +85,23 @@ class UpdateCheckTest {
     }
 
     @Test
+    fun compareVersions_twoDigitMinor9_10OrdersNumerically() {
+        // v9.10.0: the first two-digit minor this app actually
+        // ships. A lexical compare would rank "9.10.0" BELOW
+        // "9.9.0" ('1' < '9'), so 9.9.0 installs would never be
+        // offered it and 9.10.0 installs would be told 9.9.0 is
+        // newer. Pin the real chain both ways.
+        assertTrue(UpdateCheck.compareVersions("9.9.0", "9.10.0") < 0)
+        assertTrue(UpdateCheck.compareVersions("9.10.0", "9.9.0") > 0)
+        assertTrue(UpdateCheck.compareVersions("9.10.0", "9.11.0") < 0)
+        assertTrue(UpdateCheck.isNewer("9.10.0", "9.9.0"))
+        assertTrue(UpdateCheck.isNewer("9.11.0", "9.10.0"))
+        assertFalse(UpdateCheck.isNewer("9.9.0", "9.10.0"))
+        assertFalse(UpdateCheck.isNewer("9.10.0", "9.10.0"))
+        assertEquals(0, UpdateCheck.compareVersions("v9.10.0", "9.10.0"))
+    }
+
+    @Test
     fun compareVersions_fullChainThrough6_0StaysAscending() {
         // v6.0 audit round 45: the whole published chain (the
         // ChangelogTest list, 1.2.0 -> 5.9.0) plus the 6.x tail
