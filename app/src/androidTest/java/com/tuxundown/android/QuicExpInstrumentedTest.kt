@@ -75,6 +75,12 @@ class QuicExpInstrumentedTest {
             Thread.sleep(1_000)
         }
         assertNotNull("Cloudflare probe got no answer (network?)", p)
+        for (i in 1..4) {
+            val q = probe("https://www.cloudflare.com/")
+            log("PROTOCOL cloudflare www.cloudflare.com attempt=$i negotiatedProtocol=$q")
+            if (q == "h3") break
+            Thread.sleep(1_000)
+        }
     }
 
     @Test
@@ -154,73 +160,16 @@ class QuicExpInstrumentedTest {
 
     @Test
     fun t4_disconnectWakesBlockedRead() {
-        // Preferred shape: a drip endpoint whose body arrives
-        // slowly, so the reader thread is genuinely blocked
-        // inside read() when disconnect() lands. Fallback: a
-        // large fast download disconnected mid-flow (proves
-        // termination, but the read may not have been fully
-        // blocked). Which shape ran is logged.
-        if (disconnectDrip()) return
-        log("DISCONNECT drip shape unavailable, falling back to big-file shape")
-        disconnectBigFile()
-    }
-
-    private fun disconnectDrip(): Boolean {
-        val url = "https://httpbin.org/drip?duration=30&numbytes=30000&code=200&delay=0"
-        val conn = CronetTransport.openConnection(context, URL(url)) ?: return false
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 30_000
-        conn.setRequestProperty("Accept-Encoding", "identity")
-        val code = try {
-            conn.responseCode
-        } catch (e: Exception) {
-            log("DISCONNECT_DRIP open failed ${e.javaClass.simpleName}: ${e.message}")
-            return false
-        }
-        if (code != 200) {
-            log("DISCONNECT_DRIP code=$code")
-            conn.disconnect()
-            return false
-        }
-        val input = conn.inputStream
-        val first = input.read(ByteArray(8192))
-        log("DISCONNECT_DRIP firstChunk=$first")
-        if (first < 0) return false
-
-        val outcome = AtomicReference<String>("still-running")
-        val readerDone = CountDownLatch(1)
-        thread(name = "quicexp-reader", isDaemon = true) {
-            try {
-                val buf = ByteArray(8192)
-                var total = 0L
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) {
-                        outcome.set("EOF total=$total")
-                        break
-                    }
-                    total += n
-                }
-            } catch (e: Exception) {
-                outcome.set("EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
-            } finally {
-                readerDone.countDown()
-            }
-        }
-        // Let the reader settle into a blocked read (drip
-        // delivers ~1 KB/s), then disconnect from here.
-        Thread.sleep(2_000)
-        val t0 = System.nanoTime()
-        conn.disconnect()
-        val woke = readerDone.await(10, TimeUnit.SECONDS)
-        val wakeMs = (System.nanoTime() - t0) / 1_000_000
-        log("DISCONNECT_DRIP woke=$woke wakeMs=$wakeMs outcome=${outcome.get()}")
-        assertTrue("disconnect did not wake blocked read within 10s", woke)
-        return true
-    }
-
-    private fun disconnectBigFile() {
-        val total = 26_214_400L // 25 MiB (100 MB gets 403 from this endpoint)
+        // The Cronet adapter is single-threaded: headers and
+        // body must be read on the same thread (cross-thread
+        // body read asserts in MessageLoop, found on the
+        // emulator). So this thread opens and reads, and a
+        // side thread disconnects mid-download — exactly the
+        // engine's stall-eviction shape. The read may be
+        // flowing rather than fully blocked at that instant;
+        // what is asserted is prompt termination after
+        // disconnect, with the wake latency logged.
+        val total = 26_214_400L // 25 MiB (100 MB gets 403 here)
         val conn = CronetTransport.openConnection(
             context, URL("https://speed.cloudflare.com/__down?bytes=$total")
         )
@@ -231,42 +180,61 @@ class QuicExpInstrumentedTest {
         conn.setRequestProperty("Accept-Encoding", "identity")
         assertEquals(200, conn.responseCode)
         val input = conn.inputStream
-        val readSoFar = AtomicLong(0)
-        val outcome = AtomicReference<String>("still-running")
-        val readerDone = CountDownLatch(1)
-        thread(name = "quicexp-reader", isDaemon = true) {
-            try {
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) {
-                        outcome.set("EOF")
-                        break
-                    }
-                    readSoFar.addAndGet(n.toLong())
-                }
-            } catch (e: Exception) {
-                outcome.set("EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
-            } finally {
-                readerDone.countDown()
-            }
+        val disconnectAtNs = AtomicLong(0)
+        thread(name = "quicexp-disconnector", isDaemon = true) {
+            Thread.sleep(500)
+            disconnectAtNs.set(System.nanoTime())
+            conn.disconnect()
         }
-        Thread.sleep(400)
-        val beforeDisconnect = readSoFar.get()
-        val t0 = System.nanoTime()
-        conn.disconnect()
-        val woke = readerDone.await(10, TimeUnit.SECONDS)
-        val wakeMs = (System.nanoTime() - t0) / 1_000_000
+        var read = 0L
+        var outcome = "EOF"
+        try {
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                read += n
+            }
+        } catch (e: Exception) {
+            outcome = "EXCEPTION ${e.javaClass.simpleName}: ${e.message}"
+        }
+        val wakeMs = if (disconnectAtNs.get() == 0L) -1
+            else (System.nanoTime() - disconnectAtNs.get()) / 1_000_000
         log(
-            "DISCONNECT_BIGFILE woke=$woke wakeMs=$wakeMs " +
-                "readBeforeDisconnect=$beforeDisconnect " +
-                "readTotal=${readSoFar.get()} of $total outcome=${outcome.get()}"
+            "DISCONNECT_BIGFILE wakeMs=$wakeMs read=$read of $total outcome=$outcome"
         )
-        assertTrue("disconnect did not terminate read within 10s", woke)
         assertTrue(
             "download finished before disconnect; test inconclusive",
-            readSoFar.get() < total
+            read < total
         )
+        assertTrue("read did not terminate within 10s of disconnect", wakeMs in 0..10_000)
+    }
+
+    @Test
+    fun t6_headerWatchdogDoesNotHang() {
+        // Unroutable address with a 4s header budget: the
+        // watchdog disconnect must wake the blocked header
+        // wait (or the connect fails fast on its own). The
+        // assertion is only that this returns promptly
+        // instead of hanging the engine thread forever.
+        val conn = CronetTransport.openConnection(
+            context, URL("https://10.255.255.1/")
+        )
+        assertNotNull("Cronet engine unavailable", conn)
+        conn!!
+        conn.connectTimeout = 2_000
+        conn.readTimeout = 2_000
+        val t0 = System.nanoTime()
+        var outcome = "returned"
+        try {
+            outcome = "code=${conn.responseCode}"
+        } catch (e: Exception) {
+            outcome = "EXCEPTION ${e.javaClass.simpleName}: ${e.message}"
+        }
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        log("HEADER_WATCHDOG ms=$ms outcome=$outcome")
+        conn.disconnect()
+        assertTrue("header wait hung ${ms}ms despite 4s budget", ms < 15_000)
     }
 
     private fun downloadAll(conn: HttpURLConnection): Pair<Long, Long> {
