@@ -67,15 +67,25 @@ class QuicExpInstrumentedTest {
         assertNotNull("Cronet engine failed to build", conn)
         conn!!.disconnect()
 
-        val p = probe("https://speed.cloudflare.com/__down?bytes=1024")
-        log("PROTOCOL cloudflare speed.cloudflare.com negotiatedProtocol=$p")
+        var p: String? = null
+        for (i in 1..4) {
+            p = probe("https://speed.cloudflare.com/__down?bytes=1024")
+            log("PROTOCOL cloudflare speed.cloudflare.com attempt=$i negotiatedProtocol=$p")
+            if (p == "h3") break
+            Thread.sleep(1_000)
+        }
         assertNotNull("Cloudflare probe got no answer (network?)", p)
     }
 
     @Test
     fun t2_googleProtocol() {
-        val p = probe("https://www.google.com/generate_204")
-        log("PROTOCOL google www.google.com negotiatedProtocol=$p")
+        var p: String? = null
+        for (i in 1..4) {
+            p = probe("https://www.google.com/generate_204")
+            log("PROTOCOL google www.google.com attempt=$i negotiatedProtocol=$p")
+            if (p == "h3") break
+            Thread.sleep(1_000)
+        }
         assertNotNull("Google probe got no answer (network?)", p)
     }
 
@@ -104,6 +114,10 @@ class QuicExpInstrumentedTest {
                 // wire name is "content-range".
                 val contentRange = conn.getHeaderField("Content-Range")
                 val contentLength = conn.getHeaderField("Content-Length")
+                log(
+                    "RANGE_HEADERS url=$url code=$code Content-Range=$contentRange " +
+                        "Content-Length=$contentLength"
+                )
                 var read = 0L
                 if (code == 206) {
                     conn.inputStream.use { input ->
@@ -152,7 +166,7 @@ class QuicExpInstrumentedTest {
     }
 
     private fun disconnectDrip(): Boolean {
-        val url = "https://httpbin.org/drip?duration=60&numbytes=60000&code=200&delay=1"
+        val url = "https://httpbin.org/drip?duration=30&numbytes=30000&code=200&delay=0"
         val conn = CronetTransport.openConnection(context, URL(url)) ?: return false
         conn.connectTimeout = 15_000
         conn.readTimeout = 30_000
@@ -206,7 +220,7 @@ class QuicExpInstrumentedTest {
     }
 
     private fun disconnectBigFile() {
-        val total = 104_857_600L // 100 MB
+        val total = 26_214_400L // 25 MiB (100 MB gets 403 from this endpoint)
         val conn = CronetTransport.openConnection(
             context, URL("https://speed.cloudflare.com/__down?bytes=$total")
         )
@@ -237,7 +251,7 @@ class QuicExpInstrumentedTest {
                 readerDone.countDown()
             }
         }
-        Thread.sleep(2_000)
+        Thread.sleep(400)
         val beforeDisconnect = readSoFar.get()
         val t0 = System.nanoTime()
         conn.disconnect()

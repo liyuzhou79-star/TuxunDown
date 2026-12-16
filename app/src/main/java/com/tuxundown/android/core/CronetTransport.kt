@@ -12,12 +12,8 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.nio.ByteBuffer
-import java.util.concurrent.Callable
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -53,8 +49,8 @@ object CronetTransport {
         Thread(r, name).apply { isDaemon = true }
     }
 
-    /** Runs the blocking header wait for [CronetConnection]'s
-     *  timeout watchdog; threads are transient per open. */
+    /** Runs [CronetConnection]'s header-wait watchdog
+     *  (sleep, then disconnect); threads are transient. */
     private val openExecutor =
         Executors.newCachedThreadPool(daemonFactory("tuxundown-cronet-open"))
 
@@ -252,27 +248,44 @@ object CronetTransport {
             synchronized(responseLock) {
                 if (cachedCode >= 0) return cachedCode
                 val budgetMs = connectTimeout.toLong() + readTimeout.toLong()
+                // Step 3 emulator finding: the adapter's
+                // MessageLoop asserts when the body is read
+                // on a different thread than the one that
+                // waited for headers (AssertionError at
+                // MessageLoop.loop in debug builds; release
+                // builds disable the assert but the adapter
+                // is clearly built for single-thread use).
+                // So the header wait stays on the CALLER's
+                // thread — the same thread that will read
+                // the body — and the watchdog is a side
+                // thread that disconnects the connection
+                // when the budget expires, which must wake
+                // the blocked header wait (measured in
+                // Step 3 alongside body-read wake-up).
                 val code = if (budgetMs <= 0) {
                     delegate.responseCode
                 } else {
-                    val future = openExecutor.submit(
-                        Callable { delegate.responseCode }
-                    )
+                    val timedOut = AtomicBoolean(false)
+                    val watchdog = openExecutor.submit {
+                        try {
+                            Thread.sleep(budgetMs)
+                            timedOut.set(true)
+                            runCatching { delegate.disconnect() }
+                        } catch (e: InterruptedException) {
+                            // Headers arrived in time.
+                        }
+                    }
                     try {
-                        future.get(budgetMs, TimeUnit.MILLISECONDS)
-                    } catch (e: TimeoutException) {
-                        runCatching { delegate.disconnect() }
-                        throw SocketTimeoutException(
-                            "Cronet 等响应头超时（${budgetMs}ms）"
-                        )
-                    } catch (e: ExecutionException) {
-                        val cause = e.cause
-                        if (cause is IOException) throw cause
-                        throw IOException(cause?.message ?: "Cronet 连接失败", cause)
-                    } catch (e: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        runCatching { delegate.disconnect() }
-                        throw IOException("等待 Cronet 响应时被打断", e)
+                        delegate.responseCode
+                    } catch (e: IOException) {
+                        if (timedOut.get()) {
+                            throw SocketTimeoutException(
+                                "Cronet 等响应头超时（${budgetMs}ms）"
+                            )
+                        }
+                        throw e
+                    } finally {
+                        watchdog.cancel(true)
                     }
                 }
                 cachedCode = code
