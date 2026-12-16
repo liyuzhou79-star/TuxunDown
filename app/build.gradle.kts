@@ -151,7 +151,7 @@ dependencies {
     // HTTP/3. Step 1 measures its size cost; the engine wiring is
     // Step 2. This branch is expected to break the 1.5 MB red line
     // — that is the point of the experiment.
-    implementation("org.chromium.net:cronet-embedded:143.0.7445.0")
+    implementation("org.chromium.net:cronet-embedded:143.7445.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     // v2.0.0 slimming: ui-tooling-preview used to be an
     // implementation dependency, but no source file uses @Preview
