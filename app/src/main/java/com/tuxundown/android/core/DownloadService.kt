@@ -1413,6 +1413,23 @@ class DownloadService : Service() {
             val engine = DownloadEngine(
                 task = task,
                 tailRaceEnabled = DownloadCenter.tailRaceEnabled,
+                // QUIC experiment: switch read once per run
+                // (new starts pick up flips, running tasks keep
+                // their transport); the opener/probe reach the
+                // lazy Cronet singleton, the breaker is the
+                // session-shared one, and the diagnostic line
+                // lands in DownloadCenter for the task's
+                // diagnostics copy. With the switch off the
+                // opener is never invoked and Cronet never loads.
+                quicEnabled = DownloadCenter.quicEnabled,
+                quicOpener = { url -> CronetTransport.openConnection(this, url) },
+                quicBreaker = CronetTransport.breaker,
+                quicProbe = { url, ua, onResult ->
+                    CronetTransport.probeProtocol(this, url, ua, onResult)
+                },
+                onQuicDiagnostic = { line ->
+                    DownloadCenter.setQuicDiagnostic(task.id, line)
+                },
                 targetProvider = {
                     val obtained = PublicStorage.obtainTarget(this, task)
                     // One-time copy of any <= v1.1 private partial into

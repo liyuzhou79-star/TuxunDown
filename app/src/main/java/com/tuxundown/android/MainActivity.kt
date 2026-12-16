@@ -740,6 +740,8 @@ fun DownApp() {
     var keepCpuAwakeUi by remember { mutableStateOf(DownloadCenter.keepCpuAwake) }
     // v7.8: tail duplication switch mirror (default off).
     var tailRaceUi by remember { mutableStateOf(DownloadCenter.tailRaceEnabled) }
+    // QUIC experiment: switch mirror (default on).
+    var quicUi by remember { mutableStateOf(DownloadCenter.quicEnabled) }
     var dirName by remember { mutableStateOf(DownloadCenter.downloadDirName) }
     var limitKBps by remember { mutableStateOf(DownloadCenter.speedLimitKBps) }
     // v3.0: speed-limit schedule (switch + HH:MM window + window limit).
@@ -1221,6 +1223,7 @@ fun DownApp() {
                             // shape the v3.1 audit caught for the
                             // settings mirrors above).
                             tailRaceUi = DownloadCenter.tailRaceEnabled
+                            quicUi = DownloadCenter.quicEnabled
                             cardFieldsUi = DownloadCenter.cardFieldsSnapshot()
                             groupBySite = DownloadCenter.taskGroupBySite
                             collapsedSites = DownloadCenter.collapsedSites
@@ -2311,6 +2314,8 @@ fun DownApp() {
             onKeepCpuAwake = { keepCpuAwakeUi = it; DownloadCenter.keepCpuAwake = it },
             tailRace = tailRaceUi,
             onTailRace = { tailRaceUi = it; DownloadCenter.tailRaceEnabled = it },
+            quic = quicUi,
+            onQuic = { quicUi = it; DownloadCenter.quicEnabled = it },
             dirName = dirName,
             onPickDir = { dirPicker.launch(null) },
             onResetDir = {
@@ -7194,6 +7199,18 @@ fun DiagnosticsScreen(version: String, onBack: () -> Unit) {
                         "下载会直接报这个错，不会偷偷直连"
                 }
             }
+            // ---- QUIC experiment: switch + engine state ----
+            out += "QUIC（实验）" to if (DownloadCenter.quicEnabled) {
+                "开关开着；" +
+                    com.tuxundown.android.core.CronetTransport.stateLabel() +
+                    if (ps.active) {
+                        "；内置代理开着，下载走旧路径"
+                    } else {
+                        ""
+                    }
+            } else {
+                "开关关着，下载走普通连接"
+            }
             // ---- v5.1: memory tier (same line as the page row) ----
             val tierBudget = DownloadCenter.memoryBudget()
             out += "内存档位" to
@@ -8038,6 +8055,8 @@ fun SettingsScreen(
     onKeepCpuAwake: (Boolean) -> Unit,
     tailRace: Boolean,
     onTailRace: (Boolean) -> Unit,
+    quic: Boolean,
+    onQuic: (Boolean) -> Unit,
     dirName: String,
     onPickDir: () -> Unit,
     onResetDir: () -> Unit,
@@ -8126,7 +8145,7 @@ fun SettingsScreen(
             "限速计划 计划 时段 夜间 分时 " +
             "自动重试 重试 流量保护 流量 阈值 双通道 user-agent ua 浏览器标识 " +
             "下载目录 文件夹 保存位置 开机 自启 恢复 重启 续传 分类 分文件夹 类型",
-        "s-proxy" to "代理 proxy http socks 端口 地址 服务器 用户名 密码 认证",
+        "s-proxy" to "代理 proxy http socks 端口 地址 服务器 用户名 密码 认证 quic http3 http/3",
         "s-look" to "外观 amoled 纯黑 深色 暗色 主题 黑色",
         "s-card" to "任务卡片 卡片 字段 平均速度 重试次数 创建时间 来源站点 分片 显示 详情",
         "s-notify" to "提示 震动 声音 响铃 完成 自动安装 安装 自动打开 打开 静默 夜间 时段 勿扰 " +
@@ -8656,6 +8675,22 @@ fun SettingsScreen(
         }
         if (groupVisible("s-proxy")) item(key = "s-proxy") {
             SettingsGroup("代理") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("QUIC / HTTP/3（实验）")
+                        Text(
+                            "支持的服务器自动用 QUIC 连接，不支持或连不通时自动退回普通连接；默认开",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = quic, onCheckedChange = onQuic)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -10413,6 +10448,7 @@ fun TaskCard(
                 com.tuxundown.android.core.TaskDiagnostics.build(
                     task, version, DownloadCenter.userAgent,
                     deleteFailureLine(),
+                    DownloadCenter.quicDiagnostic(task.id),
                 ),
             ),
         )

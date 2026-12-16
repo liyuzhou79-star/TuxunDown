@@ -73,6 +73,11 @@ object TaskDiagnostics {
         appVersion: String,
         userUaSetting: String?,
         deleteFailure: String? = null,
+        // QUIC experiment: the engine's one-line transport
+        // diagnostic for the last run ("协议：h3（QUIC）" /
+        // "内置代理开启，本任务走旧路径" / ...), or null when
+        // this process has not run the task.
+        quicLine: String? = null,
     ): String {
         val sb = StringBuilder()
         sb.append("TuxunDown 任务诊断\n")
@@ -126,6 +131,9 @@ object TaskDiagnostics {
         // only, no Uri (a SAF Uri carries the file name).
         if (!deleteFailure.isNullOrBlank()) {
             sb.append("删除失败原因：").append(deleteFailure).append('\n')
+        }
+        if (!quicLine.isNullOrBlank()) {
+            sb.append("QUIC（实验）：").append(quicLine).append('\n')
         }
         sb.append("（链接已去掉参数，请求头只列名字、没有值；本诊断只在本机生成，没有上传。）")
         return sb.toString()

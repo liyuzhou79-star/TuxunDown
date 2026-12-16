@@ -75,6 +75,34 @@ object DownloadCenter {
         set(v) { prefs().edit().putBoolean("tailRaceEnabled", v).apply() }
 
     /**
+     * QUIC experiment (exp/quic branch): the "QUIC / HTTP/3
+     * （实验）" switch. Default ON; read once per run by the
+     * service when it builds the engine, so flipping it takes
+     * effect on newly started downloads (a running task never
+     * changes transport mid-flight). Off means the Cronet
+     * engine is never built and its native library never
+     * loads. See QuicPolicy for the routing verdicts.
+     */
+    var quicEnabled: Boolean
+        get() = pBool("quicEnabled", QuicPolicy.DEFAULT_ENABLED)
+        set(v) { prefs().edit().putBoolean("quicEnabled", v).apply() }
+
+    // QUIC experiment: the latest one-line transport
+    // diagnostic per task ("协议：h3（QUIC）", "内置代理开启，
+    // 本任务走旧路径", ...), written by the engine through
+    // the service and read by the task-diagnostics copy.
+    // Session-only on purpose: it describes the last run in
+    // this process, not a fact worth persisting.
+    private val quicDiagnostics =
+        java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun setQuicDiagnostic(taskId: String, line: String) {
+        quicDiagnostics[taskId] = line
+    }
+
+    fun quicDiagnostic(taskId: String): String? = quicDiagnostics[taskId]
+
+    /**
      * v3.9: is external power connected right now? Read from
      * the sticky ACTION_BATTERY_CHANGED broadcast — querying it
      * with a null receiver returns the last broadcast without
@@ -1046,6 +1074,7 @@ object DownloadCenter {
         o.put("trafficThresholdMB", trafficThresholdMB)
         o.put("dualChannel", dualChannel)
         o.put("tailRaceEnabled", tailRaceEnabled)
+        o.put("quicEnabled", quicEnabled)
         o.put("userAgent", userAgent)
         o.put("amoledBlack", amoledBlack)
         o.put("completeVibrate", completeVibrate)
@@ -1118,6 +1147,9 @@ object DownloadCenter {
         if (o.has("dualChannel")) dualChannel = o.optBoolean("dualChannel", dualChannel)
         if (o.has("tailRaceEnabled")) {
             tailRaceEnabled = o.optBoolean("tailRaceEnabled", tailRaceEnabled)
+        }
+        if (o.has("quicEnabled")) {
+            quicEnabled = o.optBoolean("quicEnabled", quicEnabled)
         }
         if (o.has("userAgent")) userAgent = o.optString("userAgent", userAgent)
         if (o.has("amoledBlack")) amoledBlack = o.optBoolean("amoledBlack", amoledBlack)

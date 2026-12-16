@@ -124,6 +124,31 @@ class DownloadEngine(
      *  where a second connection actually helps. Segmented
      *  HTTP path only — HLS and FTP never read this. */
     private val tailRaceEnabled: Boolean = true,
+    /** QUIC experiment (exp/quic branch): the settings switch,
+     *  read once per run by the service. Default ON; off (or
+     *  no [quicOpener]) keeps every connection on the legacy
+     *  path and the Cronet engine is never built. */
+    private val quicEnabled: Boolean = QuicPolicy.DEFAULT_ENABLED,
+    /** QUIC experiment: opens one connection through Cronet,
+     *  or returns null when the engine is unavailable (the
+     *  hop then opens the legacy way). Supplied by the
+     *  service so this class stays free of Android/Cronet
+     *  types; the verdict of WHEN to ask is QuicPolicy's. */
+    private val quicOpener: ((URL) -> HttpURLConnection?)? = null,
+    /** QUIC experiment: session-scoped per-host breaker,
+     *  shared across runs by the service (see
+     *  QuicHostBreaker). The default is a private instance so
+     *  a bare engine still behaves sanely. */
+    private val quicBreaker: QuicHostBreaker = QuicHostBreaker(),
+    /** QUIC experiment: fires the negotiated-protocol probe
+     *  for one URL (no credentials ride it) and reports the
+     *  protocol string, or null when unmeasured. Best-effort:
+     *  a probe failure never affects the download. */
+    private val quicProbe: ((URL, String, (String?) -> Unit) -> Unit)? = null,
+    /** QUIC experiment: receives the one-line transport
+     *  diagnostic for this run whenever it changes (route
+     *  reason, measured protocol, breaker trip). */
+    private val onQuicDiagnostic: (String) -> Unit = {},
 ) {
     /** v5.1: the run's frozen budget table (see MemoryTiers). */
     private val tierBudget: MemoryTiers.Budget = MemoryTiers.budgetFor(memoryTier)
@@ -192,6 +217,70 @@ class DownloadEngine(
      *  RedirectCache for the TTL / burn-guard bounds). One engine
      *  serves one run, so the cache never outlives it. */
     private val redirectCache = RedirectCache()
+
+    /** QUIC experiment: this run's transport diagnostic line,
+     *  de-duplicated before it reaches [onQuicDiagnostic]. */
+    @Volatile private var quicDiagnosticLine: String? = null
+
+    /** QUIC experiment: the protocol probe fires at most once
+     *  per run, on the first host a Cronet hop succeeds on. */
+    private val quicProbeFired = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun emitQuicDiagnostic(line: String) {
+        if (quicDiagnosticLine == line) return
+        quicDiagnosticLine = line
+        runCatching { onQuicDiagnostic(line) }
+    }
+
+    /**
+     * QUIC experiment: record what [QuicPolicy] decided, in
+     * the one diagnostic line. Task-wide legacy reasons
+     * (switch / built-in proxy / http / no engine / breaker)
+     * are named as-is; the dual-bound half is NOT a task-wide
+     * verdict (the default half may still run QUIC and the
+     * probe will report the protocol), so it emits nothing.
+     * A Cronet route emits "协议：未测到" until the probe
+     * answers — the switch being on is never reported as
+     * QUIC actually running.
+     */
+    private fun noteQuicRoute(route: QuicPolicy.Route) {
+        when (route) {
+            QuicPolicy.Route.CRONET -> {
+                if (quicDiagnosticLine == null) {
+                    emitQuicDiagnostic(QuicPolicy.protocolDiagnostic(null))
+                }
+            }
+            QuicPolicy.Route.LEGACY_DUAL_BOUND -> Unit
+            else -> QuicPolicy.routeDiagnostic(route)?.let {
+                // A measured protocol outranks a later legacy
+                // hop's reason (e.g. an https -> http redirect
+                // hop after h3 already ran): only fill an
+                // empty line, except the breaker, whose trip
+                // changes what the rest of the session does.
+                if (quicDiagnosticLine == null ||
+                    route == QuicPolicy.Route.LEGACY_CIRCUIT_OPEN ||
+                    route == QuicPolicy.Route.LEGACY_NO_TRANSPORT
+                ) {
+                    emitQuicDiagnostic(it)
+                }
+            }
+        }
+    }
+
+    /** QUIC experiment: fire the once-per-run protocol probe
+     *  against a host Cronet just connected to. Async and
+     *  credential-free (see CronetTransport.probeProtocol);
+     *  the answer only rewrites the diagnostic line. */
+    private fun maybeProbeQuic(hopUrl: URL) {
+        val probe = quicProbe ?: return
+        if (!quicProbeFired.compareAndSet(false, true)) return
+        val ua = UserAgents.resolve(task.headers["User-Agent"], customUserAgent)
+        runCatching {
+            probe(hopUrl, ua) { protocol ->
+                emitQuicDiagnostic(QuicPolicy.protocolDiagnostic(protocol))
+            }
+        }
+    }
 
     /**
      * v6.6 (audit round 51): cut every connection this run has
@@ -827,93 +916,171 @@ class DownloadEngine(
             }
             val hopUrl = URL(current)
             val extra = extraOpener
-            val c = if (extra != null && openerFlip.getAndIncrement() % 2 == 1) {
-                // Dual channel: odd connections ride the alternate
-                // network; if it refuses, fall back to the default.
-                runCatching { extra(hopUrl) }
-                    .getOrElse { openDefault(hopUrl) }
-            } else {
-                openDefault(hopUrl)
-            }
-            // v6.6: every connection this engine opens passes
-            // through here — register it for the network-lost
-            // fast-fail (see InFlightConnections). Redirect hops
-            // and the connect-failure exit below unregister via
-            // dropConnection; a connection that returns to the
-            // caller stays registered until the caller's own
-            // end-of-life call.
-            inFlight.register(c)
-            c.connectTimeout = 15_000
-            c.readTimeout = 30_000
-            c.instanceFollowRedirects = false
-            c.setRequestProperty(
-                "User-Agent",
-                UserAgents.resolve(task.headers["User-Agent"], customUserAgent),
-            )
-            // v2.4 audit round 10 (byte integrity): byte ranges are
-            // defined over the IDENTITY representation of a file.
-            // Android's HttpURLConnection otherwise adds
-            // "Accept-Encoding: gzip" by itself and transparently
-            // decompresses the response — a server that ranges over
-            // a gzip representation, or wraps range bodies in one,
-            // would hand us bytes that do not belong at the
-            // requested offsets, silently. "identity" pins every
-            // response on every engine path (probe, chunks, single
-            // stream, HLS playlists/segments, mirror samples) to
-            // the raw file bytes. The SNIFFER is different: it asks
-            // for gzip explicitly and decompresses HTML itself.
-            c.setRequestProperty("Accept-Encoding", "identity")
-            // v1.9: HTTP-proxy credentials ride every hop.
-            proxySettings.proxyAuthHeader()?.let {
-                c.setRequestProperty("Proxy-Authorization", it)
-            }
-            // v1.7 compat: Basic authentication embedded in the URL
-            // itself (http://user:pass@host/file). HttpURLConnection
-            // never turns userInfo into an Authorization header on
-            // its own, so credentialed links used to die with a 401.
-            // Taken from THIS hop's URL only — a redirect target
-            // without userInfo never receives the credentials.
-            // v6.5 audit round 50 (A-F3): the task's explicit
-            // Authorization header is no longer just null-checked
-            // here — SessionScope releases it to the task's OWN
-            // host only (authorizationFor, the cookie rule), and
-            // where it goes out it wins over the userinfo Basic.
-            // Where it is withheld (a cross-host hop), the hop
-            // URL's own user:pass still builds its Basic header —
-            // those credentials belong to the target itself. Both
-            // verdicts are SessionScope's, unit-tested there.
-            SessionScope.authorizationFor(task.headers["Authorization"], task.url, current)
-                ?.let { c.setRequestProperty("Authorization", it) }
-                ?: SessionScope.basicAuthorizationFor(
-                    hopUrl.userInfo, task.headers["Authorization"], task.url, current,
-                )?.let { c.setRequestProperty("Authorization", it) }
-            // v4.7 audit round 32: host-scoped cookie (see the
-            // doc above and SessionScope) — consulted per hop
-            // with this hop's URL, never re-sent blindly.
-            SessionScope.cookieFor(task.headers["Cookie"], task.url, current)
-                ?.let { c.setRequestProperty("Cookie", it) }
-            task.headers["Referer"]?.let { c.setRequestProperty("Referer", it) }
-            apply(c)
-            // v1.9: reading the response code is what actually
-            // connects. With a proxy configured, a connect failure
-            // here means the PROXY is unreachable — say exactly
-            // that and stop; the one thing we must never do is
-            // quietly retry without the proxy.
-            val code = try {
-                c.responseCode
-            } catch (e: java.io.IOException) {
-                // v9.8.0: the cached final address could not even
-                // be reached — drop it so the retry re-walks the
-                // chain (the burn guard inside decides whether
-                // this source may be cached again this run).
-                if (usedCache) redirectCache.recordFailure(startUrl)
-                dropConnection(c)
-                if (proxySettings.active) {
-                    throw IllegalStateException(
-                        ProxySettings.unreachableMessage(proxySettings, e)
-                    )
+            // QUIC experiment: the dual-channel alternation is
+            // decided ONCE per hop (openerFlip advances exactly
+            // as before). The bound-network half always opens
+            // the legacy way — Cronet cannot bind one connection
+            // to a chosen Network — while the default-network
+            // half asks QuicPolicy. Note what is NOT consulted:
+            // any system VPN/TUN signal. A user tunnel carries
+            // UDP already, so QUIC is still attempted inside
+            // it; only the app's own built-in proxy (which a
+            // direct Cronet connection would leak past) forces
+            // the legacy path.
+            val dualBound = extra != null && openerFlip.getAndIncrement() % 2 == 1
+            var c: HttpURLConnection
+            var code: Int
+            var viaCronet = false
+            // A Cronet attempt that fails before a response
+            // code is retried ONCE on the legacy path, same
+            // hop, same headers: QUIC can never be the reason
+            // a task fails. After a response code is read
+            // there is no retry (Range/redirect semantics are
+            // already in motion).
+            var forceLegacy = false
+            while (true) {
+                val route = QuicPolicy.decide(
+                    switchOn = quicEnabled,
+                    scheme = hopUrl.protocol,
+                    proxyActive = proxySettings.active,
+                    dualBoundRequest = dualBound,
+                    circuitOpen = quicBreaker.isOpen(hopUrl.host ?: ""),
+                    transportAvailable = quicOpener != null,
+                )
+                if (!forceLegacy) noteQuicRoute(route)
+                val cronetConn = if (!forceLegacy &&
+                    route == QuicPolicy.Route.CRONET
+                ) {
+                    runCatching { quicOpener?.invoke(hopUrl) }.getOrNull()
+                } else {
+                    null
                 }
-                throw e
+                if (!forceLegacy && route == QuicPolicy.Route.CRONET &&
+                    cronetConn == null
+                ) {
+                    // Engine unavailable (.so/build failure):
+                    // this hop — and, the transport remembering
+                    // the failure, every later hop — goes legacy.
+                    noteQuicRoute(QuicPolicy.Route.LEGACY_NO_TRANSPORT)
+                }
+                viaCronet = cronetConn != null
+                c = when {
+                    cronetConn != null -> cronetConn
+                    dualBound -> {
+                        // Dual channel: odd connections ride the
+                        // alternate network; if it refuses, fall
+                        // back to the default (legacy, as before).
+                        runCatching { extra!!(hopUrl) }
+                            .getOrElse { openDefault(hopUrl) }
+                    }
+                    else -> openDefault(hopUrl)
+                }
+                // v6.6: every connection this engine opens passes
+                // through here — register it for the network-lost
+                // fast-fail (see InFlightConnections). Redirect hops
+                // and the connect-failure exit below unregister via
+                // dropConnection; a connection that returns to the
+                // caller stays registered until the caller's own
+                // end-of-life call.
+                inFlight.register(c)
+                c.connectTimeout = 15_000
+                c.readTimeout = 30_000
+                c.instanceFollowRedirects = false
+                c.setRequestProperty(
+                    "User-Agent",
+                    UserAgents.resolve(task.headers["User-Agent"], customUserAgent),
+                )
+                // v2.4 audit round 10 (byte integrity): byte ranges are
+                // defined over the IDENTITY representation of a file.
+                // Android's HttpURLConnection otherwise adds
+                // "Accept-Encoding: gzip" by itself and transparently
+                // decompresses the response — a server that ranges over
+                // a gzip representation, or wraps range bodies in one,
+                // would hand us bytes that do not belong at the
+                // requested offsets, silently. "identity" pins every
+                // response on every engine path (probe, chunks, single
+                // stream, HLS playlists/segments, mirror samples) to
+                // the raw file bytes. The SNIFFER is different: it asks
+                // for gzip explicitly and decompresses HTML itself.
+                c.setRequestProperty("Accept-Encoding", "identity")
+                // v1.9: HTTP-proxy credentials ride every hop.
+                proxySettings.proxyAuthHeader()?.let {
+                    c.setRequestProperty("Proxy-Authorization", it)
+                }
+                // v1.7 compat: Basic authentication embedded in the URL
+                // itself (http://user:pass@host/file). HttpURLConnection
+                // never turns userInfo into an Authorization header on
+                // its own, so credentialed links used to die with a 401.
+                // Taken from THIS hop's URL only — a redirect target
+                // without userInfo never receives the credentials.
+                // v6.5 audit round 50 (A-F3): the task's explicit
+                // Authorization header is no longer just null-checked
+                // here — SessionScope releases it to the task's OWN
+                // host only (authorizationFor, the cookie rule), and
+                // where it goes out it wins over the userinfo Basic.
+                // Where it is withheld (a cross-host hop), the hop
+                // URL's own user:pass still builds its Basic header —
+                // those credentials belong to the target itself. Both
+                // verdicts are SessionScope's, unit-tested there.
+                SessionScope.authorizationFor(task.headers["Authorization"], task.url, current)
+                    ?.let { c.setRequestProperty("Authorization", it) }
+                    ?: SessionScope.basicAuthorizationFor(
+                        hopUrl.userInfo, task.headers["Authorization"], task.url, current,
+                    )?.let { c.setRequestProperty("Authorization", it) }
+                // v4.7 audit round 32: host-scoped cookie (see the
+                // doc above and SessionScope) — consulted per hop
+                // with this hop's URL, never re-sent blindly.
+                SessionScope.cookieFor(task.headers["Cookie"], task.url, current)
+                    ?.let { c.setRequestProperty("Cookie", it) }
+                task.headers["Referer"]?.let { c.setRequestProperty("Referer", it) }
+                apply(c)
+                // v1.9: reading the response code is what
+                // actually connects. With a proxy configured, a
+                // connect failure here means the PROXY is
+                // unreachable — say exactly that and stop; the
+                // one thing we must never do is quietly retry
+                // without the proxy. (A Cronet failure cannot
+                // happen under a proxy: QuicPolicy routes those
+                // hops legacy before this point.)
+                try {
+                    code = c.responseCode
+                    break
+                } catch (e: java.io.IOException) {
+                    dropConnection(c)
+                    if (viaCronet) {
+                        // Connection-level Cronet failure: count
+                        // it toward the host breaker, then retry
+                        // this hop once the legacy way.
+                        if (quicBreaker.recordFailure(hopUrl.host ?: "")) {
+                            noteQuicRoute(
+                                QuicPolicy.Route.LEGACY_CIRCUIT_OPEN
+                            )
+                        }
+                        if (!forceLegacy) {
+                            forceLegacy = true
+                            continue
+                        }
+                    }
+                    // v9.8.0: the cached final address could not
+                    // even be reached — drop it so the retry
+                    // re-walks the chain (the burn guard inside
+                    // decides whether this source may be cached
+                    // again this run).
+                    if (usedCache) redirectCache.recordFailure(startUrl)
+                    if (proxySettings.active) {
+                        throw IllegalStateException(
+                            ProxySettings.unreachableMessage(proxySettings, e)
+                        )
+                    }
+                    throw e
+                }
+            }
+            if (viaCronet) {
+                // Any response code proves the Cronet path to
+                // this host works; reset its failure streak and
+                // (once per run) measure the negotiated protocol.
+                quicBreaker.recordSuccess(hopUrl.host ?: "")
+                maybeProbeQuic(hopUrl)
             }
             if (code in 301..303 || code == 307 || code == 308) {
                 val loc = c.getHeaderField("Location")

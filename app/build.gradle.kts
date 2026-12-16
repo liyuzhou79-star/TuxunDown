@@ -129,6 +129,18 @@ android {
         dex {
             useLegacyPackaging = true
         }
+        // QUIC experiment (exp/quic branch only): compress
+        // libcronet.so inside the APK (legacy jniLibs
+        // packaging). Step 1 measured it stored uncompressed
+        // (arm64 6,500,848 B); deflated it is roughly half,
+        // which is the single biggest lever on the
+        // experiment's size. The cost: the library is
+        // extracted at install time (slightly larger install
+        // footprint, first Cronet load reads the extracted
+        // file) instead of being mapped straight from the APK.
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 
