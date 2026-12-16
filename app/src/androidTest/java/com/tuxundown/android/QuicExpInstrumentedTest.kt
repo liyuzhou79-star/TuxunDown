@@ -293,9 +293,15 @@ class QuicExpInstrumentedTest {
         )
         assertEquals(bytes, cronetBytes)
 
-        // 8 parallel Range slices over Cronet, same total.
+        // 8 parallel Range slices over Cronet. The
+        // Cloudflare speed endpoint ignores Range (answers
+        // 200), so slices run against dl.google.com, which
+        // honours it (proven in t3); 8 MiB total.
+        val rangeBytes = 8_388_608L
+        val rangeUrl =
+            "https://dl.google.com/android/repository/platform-tools-latest-linux.zip"
         val slices = 8
-        val per = bytes / slices
+        val per = rangeBytes / slices
         val done = CountDownLatch(slices)
         val parallelRead = AtomicLong(0)
         val parallelError = AtomicReference<String?>(null)
@@ -304,8 +310,8 @@ class QuicExpInstrumentedTest {
             thread(name = "quicexp-slice-$i", isDaemon = true) {
                 try {
                     val start = i * per
-                    val end = if (i == slices - 1) bytes - 1 else start + per - 1
-                    val c = CronetTransport.openConnection(context, URL(url))
+                    val end = if (i == slices - 1) rangeBytes - 1 else start + per - 1
+                    val c = CronetTransport.openConnection(context, URL(rangeUrl))
                         ?: throw IllegalStateException("engine unavailable")
                     c.connectTimeout = 15_000
                     c.readTimeout = 60_000
@@ -343,7 +349,7 @@ class QuicExpInstrumentedTest {
         if (parallelError.get() != null || !finished) {
             log("SPEED cronet-8range INCONCLUSIVE (see error above)")
         } else {
-            assertEquals(bytes, parallelRead.get())
+            assertEquals(rangeBytes, parallelRead.get())
         }
     }
 }
