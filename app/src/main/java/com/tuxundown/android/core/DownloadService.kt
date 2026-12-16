@@ -2685,19 +2685,19 @@ class DownloadService : Service() {
         // failure erase a completion card (and vice versa).
         private const val FAIL_NOTIF_ID = 3
         // v1.8: notification action buttons.
-        const val ACTION_PAUSE = "com.tuxundown.android.action.PAUSE_TASK"
-        const val ACTION_CANCEL = "com.tuxundown.android.action.CANCEL_TASK"
+        const val ACTION_PAUSE = "com.tuxundown.android.quicexp.action.PAUSE_TASK"
+        const val ACTION_CANCEL = "com.tuxundown.android.quicexp.action.CANCEL_TASK"
         // v6.8: the failure notification's 重试 button (request
         // code 3 in actionPendingIntent — 1 pause / 2 cancel /
         // 101 / 102 completion actions are the codes in use).
-        const val ACTION_RETRY = "com.tuxundown.android.action.RETRY_TASK"
+        const val ACTION_RETRY = "com.tuxundown.android.quicexp.action.RETRY_TASK"
         // v9.4.0 (Step B): the card's 「重试收尾」 button for a
         // DONE task whose finalize failed (see finalizeFinished's
         // catch and TaskRecord.finalizeFailed). Re-runs the
         // finalize lane through the same claim + submit
         // discipline as the orphaned-finalize rescue — never a
         // fresh download: the bytes are already all here.
-        const val ACTION_RETRY_FINALIZE = "com.tuxundown.android.action.RETRY_FINALIZE"
+        const val ACTION_RETRY_FINALIZE = "com.tuxundown.android.quicexp.action.RETRY_FINALIZE"
 
         /** v2.5: recent completions, for the merge window (see
          *  CompletionMerge). Guarded by [completionLock].
@@ -2773,13 +2773,13 @@ class DownloadService : Service() {
         }
         // v2.6: explicit start from BootReceiver (setting-gated there
         // and re-checked in onStartCommand).
-        const val ACTION_BOOT_RESUME = "com.tuxundown.android.action.BOOT_RESUME"
+        const val ACTION_BOOT_RESUME = "com.tuxundown.android.quicexp.action.BOOT_RESUME"
         // v3.5: explicit start from ScheduleReceiver — the
         // backup alarm found a scheduled task due (see
         // ScheduleWake). No special handling: the drain loop
         // picks due tasks up by itself; the action exists so
         // the entry point is auditable.
-        const val ACTION_SCHEDULE_WAKE = "com.tuxundown.android.action.SCHEDULE_WAKE"
+        const val ACTION_SCHEDULE_WAKE = "com.tuxundown.android.quicexp.action.SCHEDULE_WAKE"
         const val EXTRA_TASK_ID = "taskId"
         /** v2.8: pre-check pass base interval (see LinkPrecheck;
          *  v7.6: empty passes back off from this base — the one

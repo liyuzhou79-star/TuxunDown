@@ -389,8 +389,8 @@ class HlsPick(
 
 /** v2.7: long-press icon shortcut actions (res/xml/shortcuts.xml). */
 object ShortcutActions {
-    const val NEW_DOWNLOAD = "com.tuxundown.android.action.NEW_DOWNLOAD"
-    const val OPEN_SNIFF = "com.tuxundown.android.action.OPEN_SNIFF"
+    const val NEW_DOWNLOAD = "com.tuxundown.android.quicexp.action.NEW_DOWNLOAD"
+    const val OPEN_SNIFF = "com.tuxundown.android.quicexp.action.OPEN_SNIFF"
 }
 
 /**
@@ -1897,7 +1897,7 @@ fun DownApp() {
                 Toast.makeText(context, "文件不存在", Toast.LENGTH_SHORT).show()
                 return
             }
-            val uri = FileProvider.getUriForFile(context, "com.tuxundown.android.files", f)
+            val uri = FileProvider.getUriForFile(context, "com.tuxundown.android.quicexp.files", f)
             intent.setDataAndType(uri, mime)
         }
         runCatching { context.startActivity(Intent.createChooser(intent, "打开文件")) }
@@ -1927,7 +1927,7 @@ fun DownApp() {
                 Toast.makeText(context, "文件不存在", Toast.LENGTH_SHORT).show()
                 return
             }
-            val uri = FileProvider.getUriForFile(context, "com.tuxundown.android.files", f)
+            val uri = FileProvider.getUriForFile(context, "com.tuxundown.android.quicexp.files", f)
             intent.setDataAndType(uri, "application/vnd.android.package-archive")
         }
         runCatching { context.startActivity(intent) }
@@ -1966,7 +1966,7 @@ fun DownApp() {
                 Toast.makeText(context, "文件不存在", Toast.LENGTH_SHORT).show()
                 return
             }
-            val uri = FileProvider.getUriForFile(context, "com.tuxundown.android.files", f)
+            val uri = FileProvider.getUriForFile(context, "com.tuxundown.android.quicexp.files", f)
             intent.putExtra(Intent.EXTRA_STREAM, uri)
         }
         // v6.7.0 Step C: this used to fire blind — a dead

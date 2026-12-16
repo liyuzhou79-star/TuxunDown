@@ -75,7 +75,7 @@ class DownloadWidgetProvider : AppWidgetProvider() {
          *  bulk-toggle button; only our own PendingIntent (sent
          *  with this app's identity, provider exported=false)
          *  can deliver it. */
-        const val ACTION_BULK_TOGGLE = "com.tuxundown.android.widget.BULK_TOGGLE"
+        const val ACTION_BULK_TOGGLE = "com.tuxundown.android.quicexp.widget.BULK_TOGGLE"
     }
 }
 

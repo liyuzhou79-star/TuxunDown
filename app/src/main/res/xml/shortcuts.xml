@@ -10,8 +10,8 @@
         android:shortcutShortLabel="@string/shortcut_new_download"
         android:shortcutLongLabel="@string/shortcut_new_download_long">
         <intent
-            android:action="com.tuxundown.android.action.NEW_DOWNLOAD"
-            android:targetPackage="com.tuxundown.android"
+            android:action="com.tuxundown.android.quicexp.action.NEW_DOWNLOAD"
+            android:targetPackage="com.tuxundown.android.quicexp"
             android:targetClass="com.tuxundown.android.MainActivity" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>
@@ -22,8 +22,8 @@
         android:shortcutShortLabel="@string/shortcut_open_sniff"
         android:shortcutLongLabel="@string/shortcut_open_sniff_long">
         <intent
-            android:action="com.tuxundown.android.action.OPEN_SNIFF"
-            android:targetPackage="com.tuxundown.android"
+            android:action="com.tuxundown.android.quicexp.action.OPEN_SNIFF"
+            android:targetPackage="com.tuxundown.android.quicexp"
             android:targetClass="com.tuxundown.android.MainActivity" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>

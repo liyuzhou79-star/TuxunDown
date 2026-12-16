@@ -9,11 +9,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.tuxundown.android"
+        applicationId = "com.tuxundown.android.quicexp"
         minSdk = 29
         targetSdk = 35
         versionCode = 92
-        versionName = "9.11.0"
+        versionName = "9.11.0-exp"
         // v5.6.0 slimming (audit round 41, lever L1): keep only the
         // default resources plus English and Chinese variants. The
         // AndroidX libraries ship accessibility strings (Tab / Dialog /
@@ -67,8 +67,16 @@ android {
             )
             // Release ships only the two ABIs real devices use; debug
             // builds keep every ABI for emulators.
+            // QUIC experiment (exp/quic branch only): -PexpAbi=arm64
+            // narrows the release APK to arm64-v8a alone so the
+            // Cronet size cost can be measured per shape; without
+            // the property the shape is exactly the shipping one.
             ndk {
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+                abiFilters += if (project.findProperty("expAbi") == "arm64") {
+                    listOf("arm64-v8a")
+                } else {
+                    listOf("arm64-v8a", "armeabi-v7a")
+                }
             }
             if (System.getenv("TUXUNDOWN_KEYSTORE_PATH") != null) {
                 signingConfig = signingConfigs.getByName("release")
@@ -139,6 +147,11 @@ dependencies {
     // the QR subset actually used; the release-size red line is
     // re-measured every version.
     implementation("com.google.zxing:core:3.5.3")
+    // QUIC experiment (exp/quic branch only): embedded Cronet for
+    // HTTP/3. Step 1 measures its size cost; the engine wiring is
+    // Step 2. This branch is expected to break the 1.5 MB red line
+    // — that is the point of the experiment.
+    implementation("org.chromium.net:cronet-embedded:143.0.7445.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     // v2.0.0 slimming: ui-tooling-preview used to be an
     // implementation dependency, but no source file uses @Preview

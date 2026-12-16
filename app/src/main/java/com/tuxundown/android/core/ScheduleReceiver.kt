@@ -36,6 +36,6 @@ class ScheduleReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION = "com.tuxundown.android.action.SCHEDULE_WAKE"
+        const val ACTION = "com.tuxundown.android.quicexp.action.SCHEDULE_WAKE"
     }
 }

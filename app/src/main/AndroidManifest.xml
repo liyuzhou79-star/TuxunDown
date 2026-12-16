@@ -109,7 +109,7 @@
             android:name=".core.ScheduleReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="com.tuxundown.android.action.SCHEDULE_WAKE" />
+                <action android:name="com.tuxundown.android.quicexp.action.SCHEDULE_WAKE" />
             </intent-filter>
         </receiver>
         <!-- v3.8 audit round 24: post-upgrade tidy-up — the
@@ -143,7 +143,7 @@
         </receiver>
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.tuxundown.android.files"
+            android:authorities="com.tuxundown.android.quicexp.files"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
