@@ -27,6 +27,12 @@ android {
         // dead translations from the arsc while keeping every string
         // a Chinese or English system can actually resolve.
         resConfigs("en", "zh", "zh-rCN", "zh-rTW", "zh-rHK")
+        // QUIC experiment Step 3 (exp/quic only): emulator
+        // instrumented tests measure h3 negotiation, Range,
+        // disconnect wake-up and speed on the real Cronet
+        // stack. Debug builds carry no abiFilters, so the
+        // x86_64 libcronet is present for the emulator.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     // Release signing is injected by CI from repository secrets (the
@@ -173,4 +179,9 @@ dependencies {
     // Real org.json for JVM unit tests (the android.jar stub throws);
     // test-only, never shipped in the APK.
     testImplementation("org.json:json:20210307")
+    // QUIC experiment Step 3 (exp/quic only): instrumented
+    // test stack; test-only, never shipped in the APK.
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
 }
