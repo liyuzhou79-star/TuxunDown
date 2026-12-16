@@ -31,6 +31,14 @@ object UpdateCheck {
     const val RELEASES_PAGE_URL =
         "https://github.com/liyuzhou79-star/TuxunDown/releases"
 
+    /** QUIC experiment Step 5: the About page's 查看原始码 /
+     *  开放原始码许可 rows open these in the browser. */
+    const val REPO_PAGE_URL =
+        "https://github.com/liyuzhou79-star/TuxunDown"
+
+    const val LICENSE_PAGE_URL =
+        "https://github.com/liyuzhou79-star/TuxunDown/blob/main/LICENSE"
+
     /** Body read cap: release JSON is a few KB; anything beyond
      *  this is not a releases response we should keep parsing. */
     private const val MAX_BODY_BYTES = 512 * 1024

@@ -25,6 +25,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -8135,34 +8136,21 @@ fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    // v2.3: settings search — the settings page has grown to seven
-    // groups; a search box at the top filters GROUPS by keyword.
-    // Every item's common names are indexed in its group's keyword
-    // string, so searching 限速/代理/备份 lands on the right group.
+    // QUIC experiment Step 5: two/three-level settings menu.
+    // page == null is the level-1 category list; the other
+    // keys are the level-2 pages, plus "cardfields" as the
+    // one level-3 page （外观 → 任务卡片显示）. highlight is the
+    // LazyColumn item key a search jump landed on — its card
+    // stays tinted until the user leaves the page. Every
+    // control below is the old single-page code moved
+    // verbatim; only the shell changed.
+    var settingsPage by remember { mutableStateOf<String?>(null) }
+    var settingsHighlight by remember { mutableStateOf<String?>(null) }
     var settingsQuery by remember { mutableStateOf("") }
-    val settingsKeywords = mapOf(
-        "s-download" to "下载 仅wifi wifi 充电 电源 同时下载 任务数 并发 连接上限 总连接 连接数 上限 全局限速 限速 速度 " +
-            "限速计划 计划 时段 夜间 分时 " +
-            "自动重试 重试 流量保护 流量 阈值 双通道 user-agent ua 浏览器标识 " +
-            "下载目录 文件夹 保存位置 开机 自启 恢复 重启 续传 分类 分文件夹 类型",
-        "s-proxy" to "代理 proxy http socks 端口 地址 服务器 用户名 密码 认证 quic http3 http/3",
-        "s-look" to "外观 amoled 纯黑 深色 暗色 主题 黑色",
-        "s-card" to "任务卡片 卡片 字段 平均速度 重试次数 创建时间 来源站点 分片 显示 详情",
-        "s-notify" to "提示 震动 声音 响铃 完成 自动安装 安装 自动打开 打开 静默 夜间 时段 勿扰 " +
-            "校验 哈希 完整性 sha md5 校验文件 边车 自动读取 解压 zip 压缩包 自动解压",
-        "s-power" to "后台运行 后台 保活 电池 白名单 省电 冻结",
-        "s-data" to "引导与数据 引导 新手引导 帮助 常见问题 备份 导出 导入 " +
-            "恢复 孤儿 清理 part 数据 诊断 自检 体检 归档 旧记录 删除记录 " +
-            "迁移 迁移包 换手机 学习数据 统计",
-        "s-about" to "关于 版本 检查更新 更新 github 开源 gpl 许可 更新日志 历史",
-    )
-    fun groupVisible(key: String): Boolean {
-        val q = settingsQuery.trim().lowercase()
-        if (q.isEmpty()) return true
-        val kw = settingsKeywords[key] ?: return true
-        return q.split(Regex("\\s+")).all { it in kw }
+    fun openSettingsPage(page: String?, anchor: String? = null) {
+        settingsPage = page
+        settingsHighlight = anchor
     }
-    val anyGroupVisible = settingsKeywords.keys.any { groupVisible(it) }
     // v2.0: in-app update check state (About section). The check
     // runs ONLY from the button below — UpdateCheck is never
     // called on launch or in the background.
@@ -8325,45 +8313,132 @@ fun SettingsScreen(
             }
         }.start()
     }
-    LazyColumn(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "s-search") {
-            OutlinedTextField(
-                value = settingsQuery,
-                onValueChange = { settingsQuery = it },
-                label = { Text("搜索设置") },
-                placeholder = { Text("输入关键词，如：代理 / 限速 / 备份") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (settingsQuery.isNotBlank() && !anyGroupVisible) {
-            item(key = "s-nomatch") {
-                Text(
-                    "没有找到和「${settingsQuery.trim()}」有关的设置，" +
-                        "换个词试试，比如：代理、限速、备份、深色。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+    androidx.activity.compose.BackHandler(enabled = settingsPage != null) {
+        openSettingsPage(
+            if (settingsPage == "cardfields") "look" else null
+        )
+    }
+    androidx.compose.animation.AnimatedContent(
+        targetState = settingsPage,
+        transitionSpec = {
+            // Official M3 directional page motion: entering a
+            // deeper page slides in from the right, going back
+            // slides in from the left; 300 ms FastOutSlowIn
+            // matches the app's existing expand motion.
+            val forward = targetState != null &&
+                !(initialState == "cardfields" && targetState == "look")
+            if (forward) {
+                (androidx.compose.animation.slideInHorizontally(
+                    animationSpec = tween(300, easing = FastOutSlowInEasing),
+                ) { it / 3 } + fadeIn(animationSpec = tween(300))) togetherWith
+                    (androidx.compose.animation.slideOutHorizontally(
+                        animationSpec = tween(300, easing = FastOutSlowInEasing),
+                    ) { -it / 3 } + fadeOut(animationSpec = tween(200)))
+            } else {
+                (androidx.compose.animation.slideInHorizontally(
+                    animationSpec = tween(300, easing = FastOutSlowInEasing),
+                ) { -it / 3 } + fadeIn(animationSpec = tween(300))) togetherWith
+                    (androidx.compose.animation.slideOutHorizontally(
+                        animationSpec = tween(300, easing = FastOutSlowInEasing),
+                    ) { it / 3 } + fadeOut(animationSpec = tween(200)))
+            }
+        },
+        label = "settings-page",
+    ) { page ->
+        when (page) {
+        null -> {
+            val results = com.tuxundown.android.core.SettingsSearch
+                .search(settingsQuery)
+            LazyColumn(
+                Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "s-head") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onBack) { Text("← 返回") }
+                        Text(
+                            "设置",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                item(key = "s-search") {
+                    OutlinedTextField(
+                        value = settingsQuery,
+                        onValueChange = { settingsQuery = it },
+                        label = { Text("搜索设置") },
+                        placeholder = { Text("输入关键词，如：代理 / 限速 / 备份") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (settingsQuery.isBlank()) {
+                    item(key = "s-categories") {
+                        SettingsChunkCard(highlighted = false) {
+                            val categories = listOf(
+                                Triple("download", "下载", "仅 WiFi、同时任务数、重试、开机恢复"),
+                                Triple("network", "网络", "QUIC、代理、双通道、限速、连接上限"),
+                                Triple("notify", "通知与提示", "震动、提示音、静默时段、自动安装"),
+                                Triple("look", "外观", "AMOLED 纯黑、任务卡片显示"),
+                                Triple("storage", "存储与文件", "下载目录、解压、清理、归档"),
+                                Triple("advanced", "高级·诊断", "后台保活、诊断、备份、帮助"),
+                                Triple("about", "关于", "版本、原始码、许可、更新、日志"),
+                            )
+                            categories.forEachIndexed { index, (key, title, subtitle) ->
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        Modifier.padding(vertical = 10.dp)
+                                    )
+                                }
+                                SettingsNavRow(title = title, subtitle = subtitle) {
+                                    openSettingsPage(key)
+                                }
+                            }
+                        }
+                    }
+                } else if (results.isEmpty()) {
+                    item(key = "s-nomatch") {
+                        Text(
+                            "没有找到和「${settingsQuery.trim()}」有关的设置，" +
+                                "换个词试试，比如：代理、限速、备份、深色。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    item(key = "s-results") {
+                        SettingsChunkCard(highlighted = false) {
+                            results.forEachIndexed { index, entry ->
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        Modifier.padding(vertical = 10.dp)
+                                    )
+                                }
+                                SettingsNavRow(
+                                    title = entry.title,
+                                    subtitle = entry.pageTitle,
+                                ) {
+                                    settingsQuery = ""
+                                    openSettingsPage(entry.page, entry.anchor)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        item(key = "s-head") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("← 返回") }
-                Text(
-                    "设置",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-        if (groupVisible("s-download")) item(key = "s-download") {
-            SettingsGroup("下载") {
+        "download" -> SettingsCategoryPage(
+            title = "下载",
+            onBack = { openSettingsPage(null) },
+            highlight = settingsHighlight,
+            keys = listOf("hdr", "d-wifi", "d-charge", "d-maxconc", "d-tail", "d-retry", "d-boot", "sub-verify", "d-verify", "d-sidecar"),
+        ) {
+            item(key = "d-wifi") {
+                SettingsChunkCard(settingsHighlight == "d-wifi") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8379,7 +8454,10 @@ fun SettingsScreen(
                     }
                     Switch(checked = wifiOnly, onCheckedChange = onWifiOnly)
                 }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+            }
+            item(key = "d-charge") {
+                SettingsChunkCard(settingsHighlight == "d-charge") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8404,59 +8482,20 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
                 )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+            }
+            item(key = "d-maxconc") {
+                SettingsChunkCard(settingsHighlight == "d-maxconc") {
                 Text("同时下载任务数")
                 ChipRow(
                     options = (1..5).map { it to "${it} 个" },
                     selected = maxConc,
                     onPick = onMaxConc,
                 )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Text("全局连接上限（所有任务合计）")
-                ChipRow(
-                    options = listOf(
-                        8 to "8 条", 16 to "16 条", 32 to "32 条",
-                        48 to "48 条", 64 to "64 条", 96 to "96 条",
-                        128 to "128 条",
-                    ),
-                    selected = connCap,
-                    onPick = onConnCap,
-                )
-                Text(
-                    "所有同时下载的任务加起来，最多开多少条连接。默认 32 条，" +
-                        "单个任务自己最多能开 128 条；" +
-                        "多个任务一起下时，总数封顶，任务之间按优先级分摊（高优先分得多），" +
-                        "被压住的任务卡片上会写明。调低更省电、也更不容易被服务器限流；" +
-                        "调高只在服务器不限速时才可能有区别。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("WiFi＋流量双通道")
-                        Text(
-                            "开启后向系统申请流量网络，和 WiFi 一起下载同一个文件；" +
-                                "当前环境拿不到流量网络时，任务卡片上会明说用不了，不会假装。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = dualChan, onCheckedChange = onDualChan)
                 }
-                Text(
-                    "注意：双通道真正生效时，等于你同意用流量下载，流量保护不会再拦；" +
-                        "和「仅 WiFi 下载」同时开时，以「仅 WiFi」为准（双通道不启用）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            }
+            item(key = "d-tail") {
+                SettingsChunkCard(settingsHighlight == "d-tail") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8475,167 +8514,20 @@ fun SettingsScreen(
                     }
                     Switch(checked = tailRace, onCheckedChange = onTailRace)
                 }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Text("全局限速（所有任务合计的上限，多任务时按优先级分配，改了立即生效）")
-                ChipRow(
-                    options = listOf(
-                        0 to "不限", 512 to "512KB", 1024 to "1MB",
-                        3072 to "3MB", 5120 to "5MB",
-                    ),
-                    selected = limitKBps,
-                    onPick = onLimit,
-                )
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("限速计划")
-                        Text(
-                            "开启后，每天这个时段内改用下面那一档限速，时段外仍用上面的全局限速。" +
-                                "典型用法：白天限速不抢全家带宽，夜间（比如 23:00–07:00）设「不限」放开下。" +
-                                "改了立即生效，正在下的任务过点自动切换。和「通知静默时段」是两回事，互不影响。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = schedOn, onCheckedChange = onSchedOn)
                 }
-                if (schedOn) {
-                    Text(
-                        "计划时段内的全局限速",
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    ChipRow(
-                        options = listOf(
-                            0 to "不限", 512 to "512KB", 1024 to "1MB",
-                            3072 to "3MB", 5120 to "5MB",
-                        ),
-                        selected = schedLimitKBps,
-                        onPick = onSchedLimit,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = schedStartText,
-                            onValueChange = onSchedStartText,
-                            label = { Text("开始（如 23:00）") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = schedEndText,
-                            onValueChange = onSchedEndText,
-                            label = { Text("结束（如 07:00）") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    val sMin = ScheduleTime.parseHhMm(schedStartText)
-                        ?.let { it.first * 60 + it.second }
-                    val eMin = ScheduleTime.parseHhMm(schedEndText)
-                        ?.let { it.first * 60 + it.second }
-                    if (sMin != null && eMin != null) {
-                        val inWin = SpeedSchedule.inWindow(
-                            sMin, eMin,
-                            QuietHours.minuteOfDay(System.currentTimeMillis()),
-                        )
-                        Text(
-                            if (inWin) {
-                                "现在正处在计划时段内：全局限速按计划档生效中。"
-                            } else {
-                                "现在不在计划时段内：全局限速用的是上面那一档。"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                    }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Text("流量保护（流量网络下，文件超过这个大小先暂停问你）")
-                ChipRow(
-                    options = listOf(0 to "关", 50 to "50MB", 200 to "200MB", 1024 to "1GB"),
-                    selected = trafficMB,
-                    onPick = onTraffic,
-                )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            }
+            item(key = "d-retry") {
+                SettingsChunkCard(settingsHighlight == "d-retry") {
                 Text("下载失败自动重试（等一会儿再试，间隔越来越长）")
                 ChipRow(
                     options = listOf(0 to "关", 1 to "1 次", 3 to "3 次", 5 to "5 次"),
                     selected = autoRetry,
                     onPick = onAutoRetry,
                 )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("下载目录")
-                        Text(
-                            if (dirName.isBlank()) "公共「下载」目录（手机下载文件夹第一层）"
-                            else "自定义：$dirName",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedButton(onClick = onPickDir) { Text("更改") }
-                    if (dirName.isNotBlank()) {
-                        OutlinedButton(onClick = onResetDir) { Text("默认") }
-                    }
                 }
-                Text(
-                    "文件直接保存在公共「下载」目录里，文件管理器第一层就能看到；" +
-                        "没下完的 .part 文件也在那里。想换地方，点「更改」选任意文件夹授权一次即可。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Text("User-Agent（服务器看到的浏览器标识）")
-                Text(
-                    "有些服务器会按这个标识给不同的内容。选预置或自己填；" +
-                        "从嗅探、内置浏览器抓到的任务用的是抓到时那个标识，不受这里影响。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                for (row in UserAgents.PRESETS.chunked(2)) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for ((label, value) in row) {
-                            if (userAgent == value) {
-                                Button(
-                                    onClick = { },
-                                    modifier = Modifier.weight(1f),
-                                ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { onUserAgent(value); uaCustom = value },
-                                    modifier = Modifier.weight(1f),
-                                ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = uaCustom,
-                    onValueChange = { uaCustom = it },
-                    label = { Text("自定义 User-Agent") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                )
-                OutlinedButton(
-                    onClick = { onUserAgent(uaCustom.trim()) },
-                    modifier = Modifier.padding(top = 6.dp),
-                ) { Text("用这个自定义 UA") }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            }
+            item(key = "d-boot") {
+                SettingsChunkCard(settingsHighlight == "d-boot") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8653,28 +8545,63 @@ fun SettingsScreen(
                     }
                     Switch(checked = bootResume, onCheckedChange = onBootResume)
                 }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+            }
+            item(key = "sub-verify") {
+                SettingsSubHeader("完成校验")
+            }
+            item(key = "d-verify") {
+                SettingsChunkCard(settingsHighlight == "d-verify") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("按类型分文件夹")
+                        Text("下完自动校验文件完整性")
                         Text(
-                            "新下完的文件按类型放进公共「下载」目录的" +
-                                " 视频 / 音频 / 图片 / 文档 / 压缩包 / APK 子文件夹；" +
-                                "已下好的文件不搬家。用自定义下载文件夹时不生效。默认关",
+                            "任务里填了校验值（SHA-256 / MD5）时，下完立刻把整个文件读一遍比对，" +
+                                "结果写在卡片和完成说明里。关掉后不自动读，需要时在任务详情里点「立即校验」。" +
+                                "大文件校验要花一点时间，校验中可以取消。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(checked = sortFolders, onCheckedChange = onSortFolders)
+                    Switch(checked = autoVerify, onCheckedChange = onAutoVerify)
+                }
+                }
+            }
+            item(key = "d-sidecar") {
+                SettingsChunkCard(settingsHighlight == "d-sidecar") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("自动读取校验文件")
+                        Text(
+                            "开启后，新建任务时会顺手看一眼下载地址旁边有没有网站放的校验文件" +
+                                "（地址后面加 .sha256 或 .md5 的那个小文件），有就把里面的校验值自动填进任务，" +
+                                "下完照常校验，卡片上会写明校验值是网站给的。你手填过校验值的任务不会被它改动。" +
+                                "找不到或读不懂就当没有，不影响下载。默认关，关着的时候不会多发任何请求。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = autoSidecar, onCheckedChange = onAutoSidecar)
+                }
                 }
             }
         }
-        if (groupVisible("s-proxy")) item(key = "s-proxy") {
-            SettingsGroup("代理") {
+        "network" -> SettingsCategoryPage(
+            title = "网络",
+            onBack = { openSettingsPage(null) },
+            highlight = settingsHighlight,
+            keys = listOf("hdr", "n-quic", "n-proxy", "n-dual", "n-conncap", "n-limit", "n-traffic", "n-ua"),
+        ) {
+            item(key = "n-quic") {
+                SettingsChunkCard(settingsHighlight == "n-quic") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8690,7 +8617,10 @@ fun SettingsScreen(
                     }
                     Switch(checked = quic, onCheckedChange = onQuic)
                 }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+            }
+            item(key = "n-proxy") {
+                SettingsChunkCard(settingsHighlight == "n-proxy") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8770,61 +8700,203 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+                }
             }
-        }
-        if (groupVisible("s-look")) item(key = "s-look") {
-            SettingsGroup("外观") {
+            item(key = "n-dual") {
+                SettingsChunkCard(settingsHighlight == "n-dual") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("AMOLED 纯黑")
+                        Text("WiFi＋流量双通道")
                         Text(
-                            "深色模式下背景和卡片变成纯黑，OLED 屏幕更省电、晚上看不刺眼",
+                            "开启后向系统申请流量网络，和 WiFi 一起下载同一个文件；" +
+                                "当前环境拿不到流量网络时，任务卡片上会明说用不了，不会假装。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(checked = amoled, onCheckedChange = onAmoled)
+                    Switch(checked = dualChan, onCheckedChange = onDualChan)
                 }
-            }
-        }
-        if (groupVisible("s-card")) item(key = "s-card") {
-            SettingsGroup("任务卡片显示") {
                 Text(
-                    "任务卡片展开「详细信息」时显示哪些可选行。关掉的行只是不显示，" +
-                        "数据都还在；平均速度、重试次数、分片进度是以前就有的行（默认开），" +
-                        "创建时间、来源站点是新增的可选行（默认关）。",
+                    "注意：双通道真正生效时，等于你同意用流量下载，流量保护不会再拦；" +
+                        "和「仅 WiFi 下载」同时开时，以「仅 WiFi」为准（双通道不启用）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
-                Spacer(Modifier.height(8.dp))
-                for (f in CardFields.FIELDS) {
+                }
+            }
+            item(key = "n-conncap") {
+                SettingsChunkCard(settingsHighlight == "n-conncap") {
+                Text("全局连接上限（所有任务合计）")
+                ChipRow(
+                    options = listOf(
+                        8 to "8 条", 16 to "16 条", 32 to "32 条",
+                        48 to "48 条", 64 to "64 条", 96 to "96 条",
+                        128 to "128 条",
+                    ),
+                    selected = connCap,
+                    onPick = onConnCap,
+                )
+                Text(
+                    "所有同时下载的任务加起来，最多开多少条连接。默认 32 条，" +
+                        "单个任务自己最多能开 128 条；" +
+                        "多个任务一起下时，总数封顶，任务之间按优先级分摊（高优先分得多），" +
+                        "被压住的任务卡片上会写明。调低更省电、也更不容易被服务器限流；" +
+                        "调高只在服务器不限速时才可能有区别。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                }
+            }
+            item(key = "n-limit") {
+                SettingsChunkCard(settingsHighlight == "n-limit") {
+                Text("全局限速（所有任务合计的上限，多任务时按优先级分配，改了立即生效）")
+                ChipRow(
+                    options = listOf(
+                        0 to "不限", 512 to "512KB", 1024 to "1MB",
+                        3072 to "3MB", 5120 to "5MB",
+                    ),
+                    selected = limitKBps,
+                    onPick = onLimit,
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("限速计划")
+                        Text(
+                            "开启后，每天这个时段内改用下面那一档限速，时段外仍用上面的全局限速。" +
+                                "典型用法：白天限速不抢全家带宽，夜间（比如 23:00–07:00）设「不限」放开下。" +
+                                "改了立即生效，正在下的任务过点自动切换。和「通知静默时段」是两回事，互不影响。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = schedOn, onCheckedChange = onSchedOn)
+                }
+                if (schedOn) {
+                    Text(
+                        "计划时段内的全局限速",
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    ChipRow(
+                        options = listOf(
+                            0 to "不限", 512 to "512KB", 1024 to "1MB",
+                            3072 to "3MB", 5120 to "5MB",
+                        ),
+                        selected = schedLimitKBps,
+                        onPick = onSchedLimit,
+                    )
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(f.label)
-                            Text(
-                                f.hint,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = cardFields[f.key] ?: f.default,
-                            onCheckedChange = { onCardField(f.key, it) },
+                        OutlinedTextField(
+                            value = schedStartText,
+                            onValueChange = onSchedStartText,
+                            label = { Text("开始（如 23:00）") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = schedEndText,
+                            onValueChange = onSchedEndText,
+                            label = { Text("结束（如 07:00）") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    val sMin = ScheduleTime.parseHhMm(schedStartText)
+                        ?.let { it.first * 60 + it.second }
+                    val eMin = ScheduleTime.parseHhMm(schedEndText)
+                        ?.let { it.first * 60 + it.second }
+                    if (sMin != null && eMin != null) {
+                        val inWin = SpeedSchedule.inWindow(
+                            sMin, eMin,
+                            QuietHours.minuteOfDay(System.currentTimeMillis()),
+                        )
+                        Text(
+                            if (inWin) {
+                                "现在正处在计划时段内：全局限速按计划档生效中。"
+                            } else {
+                                "现在不在计划时段内：全局限速用的是上面那一档。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp),
                         )
                     }
                 }
+                }
+            }
+            item(key = "n-traffic") {
+                SettingsChunkCard(settingsHighlight == "n-traffic") {
+                Text("流量保护（流量网络下，文件超过这个大小先暂停问你）")
+                ChipRow(
+                    options = listOf(0 to "关", 50 to "50MB", 200 to "200MB", 1024 to "1GB"),
+                    selected = trafficMB,
+                    onPick = onTraffic,
+                )
+                }
+            }
+            item(key = "n-ua") {
+                SettingsChunkCard(settingsHighlight == "n-ua") {
+                Text("User-Agent（服务器看到的浏览器标识）")
+                Text(
+                    "有些服务器会按这个标识给不同的内容。选预置或自己填；" +
+                        "从嗅探、内置浏览器抓到的任务用的是抓到时那个标识，不受这里影响。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                for (row in UserAgents.PRESETS.chunked(2)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for ((label, value) in row) {
+                            if (userAgent == value) {
+                                Button(
+                                    onClick = { },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onUserAgent(value); uaCustom = value },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = uaCustom,
+                    onValueChange = { uaCustom = it },
+                    label = { Text("自定义 User-Agent") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                )
+                OutlinedButton(
+                    onClick = { onUserAgent(uaCustom.trim()) },
+                    modifier = Modifier.padding(top = 6.dp),
+                ) { Text("用这个自定义 UA") }
+                }
             }
         }
-        if (groupVisible("s-notify")) item(key = "s-notify") {
-            SettingsGroup("提示") {
+        "notify" -> SettingsCategoryPage(
+            title = "通知与提示",
+            onBack = { openSettingsPage(null) },
+            highlight = settingsHighlight,
+            keys = listOf("hdr", "t-vibrate", "t-sound", "t-quiet", "sub-after", "t-install", "t-open"),
+        ) {
+            item(key = "t-vibrate") {
+                SettingsChunkCard(settingsHighlight == "t-vibrate") {
                 // v6.8 Step C: notification self-check line.
                 // Both facts are read HERE, during composition
                 // (the settings status lines' existing caliber —
@@ -8884,6 +8956,10 @@ fun SettingsScreen(
                     Text("下载完成震动")
                     Switch(checked = vibrateOn, onCheckedChange = onVibrate)
                 }
+                }
+            }
+            item(key = "t-sound") {
+                SettingsChunkCard(settingsHighlight == "t-sound") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8906,6 +8982,10 @@ fun SettingsScreen(
                     }
                     Switch(checked = soundOn, onCheckedChange = onSound)
                 }
+                }
+            }
+            item(key = "t-quiet") {
+                SettingsChunkCard(settingsHighlight == "t-quiet") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8944,7 +9024,13 @@ fun SettingsScreen(
                         )
                     }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+            }
+            item(key = "sub-after") {
+                SettingsSubHeader("下完之后")
+            }
+            item(key = "t-install") {
+                SettingsChunkCard(settingsHighlight == "t-install") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8961,6 +9047,10 @@ fun SettingsScreen(
                     }
                     Switch(checked = autoInstall, onCheckedChange = onAutoInstall)
                 }
+                }
+            }
+            item(key = "t-open") {
+                SettingsChunkCard(settingsHighlight == "t-open") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -8976,41 +9066,141 @@ fun SettingsScreen(
                     }
                     Switch(checked = autoOpen, onCheckedChange = onAutoOpen)
                 }
+                }
+            }
+        }
+        "look" -> SettingsCategoryPage(
+            title = "外观",
+            onBack = { openSettingsPage(null) },
+            highlight = settingsHighlight,
+            keys = listOf("hdr", "l-amoled", "l-cardentry"),
+        ) {
+            item(key = "l-amoled") {
+                SettingsChunkCard(settingsHighlight == "l-amoled") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("下完自动校验文件完整性")
+                        Text("AMOLED 纯黑")
                         Text(
-                            "任务里填了校验值（SHA-256 / MD5）时，下完立刻把整个文件读一遍比对，" +
-                                "结果写在卡片和完成说明里。关掉后不自动读，需要时在任务详情里点「立即校验」。" +
-                                "大文件校验要花一点时间，校验中可以取消。",
+                            "深色模式下背景和卡片变成纯黑，OLED 屏幕更省电、晚上看不刺眼",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(checked = autoVerify, onCheckedChange = onAutoVerify)
+                    Switch(checked = amoled, onCheckedChange = onAmoled)
                 }
+                }
+            }
+            item(key = "l-cardentry") {
+                SettingsChunkCard(settingsHighlight == "l-cardentry") {
+                    SettingsNavRow(
+                        title = "任务卡片显示",
+                        subtitle = "展开详情时显示哪些行：平均速度、重试次数、分片进度等",
+                    ) { openSettingsPage("cardfields") }
+                }
+            }
+        }
+        "cardfields" -> SettingsCategoryPage(
+            title = "任务卡片显示",
+            onBack = { openSettingsPage("look") },
+            highlight = settingsHighlight,
+            keys = listOf("hdr", "c-fields"),
+        ) {
+            item(key = "c-fields") {
+                SettingsChunkCard(settingsHighlight == "c-fields") {
+                Text(
+                    "任务卡片展开「详细信息」时显示哪些可选行。关掉的行只是不显示，" +
+                        "数据都还在；平均速度、重试次数、分片进度是以前就有的行（默认开），" +
+                        "创建时间、来源站点是新增的可选行（默认关）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                for (f in CardFields.FIELDS) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(f.label)
+                            Text(
+                                f.hint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = cardFields[f.key] ?: f.default,
+                            onCheckedChange = { onCardField(f.key, it) },
+                        )
+                    }
+                }
+                }
+            }
+        }
+        "storage" -> SettingsCategoryPage(
+            title = "存储与文件",
+            onBack = { openSettingsPage(null) },
+            highlight = settingsHighlight,
+            keys = listOf("hdr", "s-dir", "s-sort", "s-extract", "s-orphan", "s-archive", "s-cleanup"),
+        ) {
+            item(key = "s-dir") {
+                SettingsChunkCard(settingsHighlight == "s-dir") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("自动读取校验文件")
+                        Text("下载目录")
                         Text(
-                            "开启后，新建任务时会顺手看一眼下载地址旁边有没有网站放的校验文件" +
-                                "（地址后面加 .sha256 或 .md5 的那个小文件），有就把里面的校验值自动填进任务，" +
-                                "下完照常校验，卡片上会写明校验值是网站给的。你手填过校验值的任务不会被它改动。" +
-                                "找不到或读不懂就当没有，不影响下载。默认关，关着的时候不会多发任何请求。",
+                            if (dirName.isBlank()) "公共「下载」目录（手机下载文件夹第一层）"
+                            else "自定义：$dirName",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(checked = autoSidecar, onCheckedChange = onAutoSidecar)
+                    OutlinedButton(onClick = onPickDir) { Text("更改") }
+                    if (dirName.isNotBlank()) {
+                        OutlinedButton(onClick = onResetDir) { Text("默认") }
+                    }
                 }
+                Text(
+                    "文件直接保存在公共「下载」目录里，文件管理器第一层就能看到；" +
+                        "没下完的 .part 文件也在那里。想换地方，点「更改」选任意文件夹授权一次即可。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                }
+            }
+            item(key = "s-sort") {
+                SettingsChunkCard(settingsHighlight == "s-sort") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("按类型分文件夹")
+                        Text(
+                            "新下完的文件按类型放进公共「下载」目录的" +
+                                " 视频 / 音频 / 图片 / 文档 / 压缩包 / APK 子文件夹；" +
+                                "已下好的文件不搬家。用自定义下载文件夹时不生效。默认关",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = sortFolders, onCheckedChange = onSortFolders)
+                }
+                }
+            }
+            item(key = "s-extract") {
+                SettingsChunkCard(settingsHighlight == "s-extract") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -9029,10 +9219,112 @@ fun SettingsScreen(
                     }
                     Switch(checked = autoExtract, onCheckedChange = onAutoExtract)
                 }
+                }
+            }
+            item(key = "s-orphan") {
+                SettingsChunkCard(settingsHighlight == "s-orphan") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("清理孤儿 .part 文件")
+                        Text(
+                            "下载目录里没有任务认领的半成品（删任务、异常退出留下的），" +
+                                "扫出来确认后删除，腾出空间",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { startOrphanScan() },
+                        enabled = !orphanScanning,
+                    ) { Text(if (orphanScanning) "扫描中…" else "扫描") }
+                }
+                }
+            }
+            item(key = "s-archive") {
+                SettingsChunkCard(settingsHighlight == "s-archive") {
+                Text("已完成任务自动归档")
+                Text(
+                    "超过这个天数的已完成记录会自动收进主页的「已归档」分类，列表更清爽。" +
+                        "只收记录：下载好的文件本体不动、不删，归档的记录随时能在「已归档」里恢复显示。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ChipRow(
+                    options = listOf(
+                        0 to "关", 7 to "7 天", 30 to "30 天", 90 to "90 天",
+                    ),
+                    selected = archiveDays,
+                    onPick = onArchiveDays,
+                )
+                }
+            }
+            item(key = "s-cleanup") {
+                SettingsChunkCard(settingsHighlight == "s-cleanup") {
+                Text("清理旧任务记录")
+                Text(
+                    "把超过所选天数的已完成 / 已失败记录从列表里删掉，列表更清爽。" +
+                        "只删记录：已经下好的文件本体不动，没下完的 .part 也不动" +
+                        "（.part 用上面的「清理孤儿 .part 文件」清）。" +
+                        "清理前会先自动把全部设置＋任务记录备份成一个文件存到下载目录，" +
+                        "删错了用「导入备份」就能恢复；备份存失败就一条都不删。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ChipRow(
+                    options = listOf(
+                        30 to "30 天", 90 to "90 天", 180 to "180 天",
+                    ),
+                    selected = cleanupDays,
+                    onPick = { cleanupDays = it },
+                )
+                val cleanupEligible = remember(cleanupDays, cleanupTick) {
+                    com.tuxundown.android.core.RecordCleanup.select(
+                        DownloadCenter.store.tasks,
+                        System.currentTimeMillis(),
+                        cleanupDays,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = {
+                            if (cleanupEligible.isEmpty()) {
+                                Toast.makeText(
+                                    context,
+                                    "没有符合条件的旧记录",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                cleanupConfirm = cleanupDays to cleanupEligible
+                            }
+                        },
+                        enabled = !cleanupBusy,
+                    ) { Text(if (cleanupBusy) "清理中…" else "清理") }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "当前符合条件：${cleanupEligible.size} 条",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                }
             }
         }
-        if (groupVisible("s-power")) item(key = "s-power") {
-            SettingsGroup("后台运行") {
+        "advanced" -> SettingsCategoryPage(
+            title = "高级·诊断",
+            onBack = { openSettingsPage(null) },
+            highlight = settingsHighlight,
+            keys = listOf("hdr", "sub-power", "a-battery", "a-keepcpu", "sub-diag", "a-diag", "sub-data", "a-backup", "a-migration", "sub-help", "a-help", "a-guide"),
+        ) {
+            item(key = "sub-power") {
+                SettingsSubHeader("后台运行")
+            }
+            item(key = "a-battery") {
+                SettingsChunkCard(settingsHighlight == "a-battery") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -9081,7 +9373,10 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+            }
+            item(key = "a-keepcpu") {
+                SettingsChunkCard(settingsHighlight == "a-keepcpu") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -9098,10 +9393,13 @@ fun SettingsScreen(
                     }
                     Switch(checked = keepCpuAwake, onCheckedChange = onKeepCpuAwake)
                 }
+                }
             }
-        }
-        if (groupVisible("s-data")) item(key = "s-data") {
-            SettingsGroup("引导与数据") {
+            item(key = "sub-diag") {
+                SettingsSubHeader("诊断")
+            }
+            item(key = "a-diag") {
+                SettingsChunkCard(settingsHighlight == "a-diag") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -9117,39 +9415,13 @@ fun SettingsScreen(
                     }
                     OutlinedButton(onClick = onShowDiag) { Text("打开") }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("帮助中心")
-                        Text(
-                            "常见问题：为什么快、文件在哪、续传怎么回事，都在这儿（离线可看）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedButton(onClick = onShowHelp) { Text("常见问题") }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("新手引导")
-                        Text(
-                            "每个新版本首次打开都会自动播放一次",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedButton(onClick = onShowGuide) { Text("重新查看") }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            }
+            item(key = "sub-data") {
+                SettingsSubHeader("数据")
+            }
+            item(key = "a-backup") {
+                SettingsChunkCard(settingsHighlight == "a-backup") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onExport) { Text("导出全部备份") }
                     OutlinedButton(onClick = onImport) { Text("导入备份") }
@@ -9165,7 +9437,10 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
                 )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+            }
+            item(key = "a-migration") {
+                SettingsChunkCard(settingsHighlight == "a-migration") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -9183,106 +9458,133 @@ fun SettingsScreen(
                     }
                     OutlinedButton(onClick = onMigrationExport) { Text("导出") }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+            }
+            item(key = "sub-help") {
+                SettingsSubHeader("帮助")
+            }
+            item(key = "a-help") {
+                SettingsChunkCard(settingsHighlight == "a-help") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("清理孤儿 .part 文件")
+                        Text("帮助中心")
                         Text(
-                            "下载目录里没有任务认领的半成品（删任务、异常退出留下的），" +
-                                "扫出来确认后删除，腾出空间",
+                            "常见问题：为什么快、文件在哪、续传怎么回事，都在这儿（离线可看）",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    OutlinedButton(
-                        onClick = { startOrphanScan() },
-                        enabled = !orphanScanning,
-                    ) { Text(if (orphanScanning) "扫描中…" else "扫描") }
+                    OutlinedButton(onClick = onShowHelp) { Text("常见问题") }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Text("已完成任务自动归档")
-                Text(
-                    "超过这个天数的已完成记录会自动收进主页的「已归档」分类，列表更清爽。" +
-                        "只收记录：下载好的文件本体不动、不删，归档的记录随时能在「已归档」里恢复显示。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ChipRow(
-                    options = listOf(
-                        0 to "关", 7 to "7 天", 30 to "30 天", 90 to "90 天",
-                    ),
-                    selected = archiveDays,
-                    onPick = onArchiveDays,
-                )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Text("清理旧任务记录")
-                Text(
-                    "把超过所选天数的已完成 / 已失败记录从列表里删掉，列表更清爽。" +
-                        "只删记录：已经下好的文件本体不动，没下完的 .part 也不动" +
-                        "（.part 用上面的「清理孤儿 .part 文件」清）。" +
-                        "清理前会先自动把全部设置＋任务记录备份成一个文件存到下载目录，" +
-                        "删错了用「导入备份」就能恢复；备份存失败就一条都不删。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ChipRow(
-                    options = listOf(
-                        30 to "30 天", 90 to "90 天", 180 to "180 天",
-                    ),
-                    selected = cleanupDays,
-                    onPick = { cleanupDays = it },
-                )
-                val cleanupEligible = remember(cleanupDays, cleanupTick) {
-                    com.tuxundown.android.core.RecordCleanup.select(
-                        DownloadCenter.store.tasks,
-                        System.currentTimeMillis(),
-                        cleanupDays,
-                    )
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(
-                        onClick = {
-                            if (cleanupEligible.isEmpty()) {
-                                Toast.makeText(
-                                    context,
-                                    "没有符合条件的旧记录",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            } else {
-                                cleanupConfirm = cleanupDays to cleanupEligible
-                            }
-                        },
-                        enabled = !cleanupBusy,
-                    ) { Text(if (cleanupBusy) "清理中…" else "清理") }
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "当前符合条件：${cleanupEligible.size} 条",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            }
+            item(key = "a-guide") {
+                SettingsChunkCard(settingsHighlight == "a-guide") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("新手引导")
+                        Text(
+                            "每个新版本首次打开都会自动播放一次",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = onShowGuide) { Text("重新查看") }
+                }
                 }
             }
         }
-        if (groupVisible("s-about")) item(key = "s-about") {
-            SettingsGroup("关于") {
-                Text("TuxunDown v$version")
-                Text(
-                    "极速多线程下载器 · 免费开源（GPLv3）· 无广告 · 不收集、不上传任何数据，" +
-                        "所有任务记录只存在你的手机里。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                // v2.0: the update check is WIRED now — it asks
-                // GitHub for the latest formal release, compares
-                // versions in-app, and can download the new APK
-                // with the app's own engine. It runs only when
-                // tapped (see UpdateCheck's doc).
+        "about" -> SettingsCategoryPage(
+            title = "关于",
+            onBack = { openSettingsPage(null) },
+            highlight = settingsHighlight,
+            keys = listOf("hdr", "about-big", "sub-about", "about-links", "about-update", "about-changelog", "sub-debug", "about-debug"),
+        ) {
+            item(key = "about-big") {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        androidx.compose.foundation.Image(
+                            painter = androidx.compose.ui.res.painterResource(
+                                R.drawable.app_icon
+                            ),
+                            contentDescription = null,
+                            modifier = Modifier.size(72.dp)
+                                .clip(RoundedCornerShape(18.dp)),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "TuxunDown",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "v$version",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "极速多线程下载器 · 免费开源（GPLv3）· 无广告 · 不收集、不上传任何数据，" +
+                                "所有任务记录只存在你的手机里。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+            item(key = "sub-about") {
+                SettingsSubHeader("关于")
+            }
+            item(key = "about-links") {
+                SettingsChunkCard(settingsHighlight == "about-links") {
+                    SettingsNavRow(
+                        title = "查看原始码",
+                        subtitle = "GitHub 上的完整源代码",
+                    ) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(UpdateCheck.REPO_PAGE_URL),
+                                )
+                            )
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                    SettingsNavRow(
+                        title = "开放原始码许可",
+                        subtitle = "GPLv3，仓库里的 LICENSE 文件",
+                    ) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(UpdateCheck.LICENSE_PAGE_URL),
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "about-update") {
+                SettingsChunkCard(settingsHighlight == "about-update") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { startUpdateCheck() },
@@ -9339,7 +9641,10 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+            }
+            item(key = "about-changelog") {
+                SettingsChunkCard(settingsHighlight == "about-changelog") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -9355,7 +9660,26 @@ fun SettingsScreen(
                     }
                     OutlinedButton(onClick = { showChangelog = true }) { Text("查看") }
                 }
+                }
             }
+            item(key = "sub-debug") {
+                SettingsSubHeader("侦错")
+            }
+            item(key = "about-debug") {
+                SettingsChunkCard(settingsHighlight == "about-debug") {
+                    SettingsNavRow(
+                        title = "诊断（本地自检）",
+                        subtitle = "存储、网络、代理、版本一次查清，结果只在本机",
+                    ) { onShowDiag() }
+                    HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                    SettingsNavRow(
+                        title = "导出日志",
+                        subtitle = "打开诊断页，复制诊断结果全文发给开发者报障",
+                    ) { onShowDiag() }
+                }
+            }
+        }
+            else -> Unit
         }
     }
     // v1.7: orphan .part scan results — list with sizes, delete on confirm.
@@ -9588,6 +9912,131 @@ fun SettingsScreen(
         )
     }
 }
+
+/**
+ * QUIC experiment Step 5: one level-2/3 settings page — a
+ * back row plus a single LazyColumn that scrolls to the
+ * bottom. When a search jump lands here, [highlight] names
+ * the item key to scroll to; [keys] is the page's item keys
+ * in order (header first) so the index can be resolved.
+ */
+@androidx.compose.runtime.Composable
+fun SettingsCategoryPage(
+    title: String,
+    onBack: () -> Unit,
+    highlight: String?,
+    keys: List<String>,
+    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(highlight) {
+        val index = keys.indexOf(highlight)
+        if (index > 0) {
+            listState.animateScrollToItem(index)
+        }
+    }
+    LazyColumn(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        state = listState,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "hdr") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text("← 返回") }
+                Text(
+                    title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        content()
+    }
+}
+
+/**
+ * QUIC experiment Step 5: the card holding one settings
+ * segment on a level-2/3 page — the old SettingsGroup card
+ * shape without the group title. A search jump tints the
+ * landed card primaryContainer until the page is left.
+ */
+@androidx.compose.runtime.Composable
+fun SettingsChunkCard(
+    highlighted: Boolean,
+    content: @androidx.compose.runtime.Composable () -> Unit,
+) {
+    val container by androidx.compose.animation.animateColorAsState(
+        targetValue = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(300),
+        label = "settings-highlight",
+    )
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = container),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            content()
+        }
+    }
+}
+
+/** QUIC experiment Step 5: a sub-group title inside a page. */
+@androidx.compose.runtime.Composable
+fun SettingsSubHeader(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+    )
+}
+
+/**
+ * QUIC experiment Step 5: a tappable navigation row — title
+ * and one-line subtitle on the left, a text chevron on the
+ * right (the app carries no icon dependency; this matches
+ * the existing 展开/折叠 text affordance). Whole row is the
+ * tap target with the official ripple.
+ */
+@androidx.compose.runtime.Composable
+fun SettingsNavRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable { onClick() }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            if (subtitle.isNotBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "›",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 
 @androidx.compose.runtime.Composable
 fun SettingsGroup(title: String, content: @androidx.compose.runtime.Composable () -> Unit) {
