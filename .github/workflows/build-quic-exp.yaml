@@ -10,6 +10,11 @@ name: Build QUIC Experiment
 # moves is decided from these numbers, not by this workflow.
 on:
   workflow_dispatch:
+  # workflow_dispatch only registers workflows that live on the
+  # default branch, and this experiment must not touch main — so
+  # pushes to exp/quic are what actually trigger this workflow.
+  push:
+    branches: [exp/quic]
 
 jobs:
   build:
